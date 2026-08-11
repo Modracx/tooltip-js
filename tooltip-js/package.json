@@ -1,0 +1,70 @@
+{
+  "name": "@modracx/tooltip-js",
+  "version": "1.0.0",
+  "description": "Lightweight tooltips and popovers for web pages \u2014 12 placements with flip and shift collision handling, hover/focus/click/manual triggers, interactive popovers, delegation and full ARIA wiring. Zero dependencies.",
+  "type": "module",
+  "sideEffects": [
+    "./src/jquery.js"
+  ],
+  "main": "./src/index.js",
+  "module": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./jquery": {
+      "types": "./src/jquery.d.ts",
+      "default": "./src/jquery.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "tooltip",
+    "popover",
+    "popper",
+    "positioning",
+    "placement",
+    "flip",
+    "collision-detection",
+    "hint",
+    "balloon",
+    "accessibility",
+    "aria-describedby",
+    "delegation",
+    "jquery-plugin",
+    "browser",
+    "zero-dependency"
+  ],
+  "author": "Kenneth D'silva (Modracx)",
+  "license": "MIT",
+  "homepage": "https://github.com/Modracx/tooltip-js#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Modracx/tooltip-js.git",
+    "directory": "tooltip-js"
+  },
+  "bugs": {
+    "url": "https://github.com/Modracx/tooltip-js/issues"
+  },
+  "peerDependencies": {
+    "jquery": ">=3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "jquery": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

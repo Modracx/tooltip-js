@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>tooltip-js — jQuery test runner</title>
+    <style>
+      :root { --bg:#12141a; --panel:#1b1e27; --line:#2c3040; --text:#e8eaf0;
+              --muted:#949bb0; --accent:#00a8ff; }
+      * { box-sizing: border-box; }
+      body { margin:0; padding:32px 24px 120px; background:var(--bg); color:var(--text);
+             font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+      .wrap { max-width:900px; margin:0 auto; }
+      h1 { font-size:22px; margin:0 0 4px; }
+      h2 { font-size:14px; text-transform:uppercase; letter-spacing:.08em;
+           color:var(--muted); margin:40px 0 12px; font-weight:600; }
+      .sub { color:var(--muted); margin:0 0 8px; }
+      .note { color:var(--muted); font-size:13px; margin:8px 0 0; }
+      code { color:var(--accent); }
+      .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+      button, .chip {
+        background:#232734; color:var(--text); border:1px solid var(--line);
+        border-radius:7px; padding:8px 14px; font:inherit; font-size:13px; cursor:pointer;
+      }
+      button:hover, .chip:hover { border-color:var(--accent); }
+      .chip { display:inline-block; }
+      .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+      .grid3 button { width:100%; }
+      .scroller {
+        height:150px; overflow:auto; border:1px solid var(--line);
+        border-radius:8px; padding:12px; background:var(--panel);
+      }
+      .tall { height:420px; display:flex; align-items:center; justify-content:center; }
+      .readout { margin-top:10px; color:var(--muted);
+                 font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; }
+      .edges { position:relative; height:170px; border:1px dashed var(--line); border-radius:8px; }
+      .edges button { position:absolute; }
+      .custom { background:#0b5cab !important; color:#fff !important;
+                border-radius:2px !important; font-weight:600 !important; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>tooltip-js — jQuery build</h1>
+      <p class="sub">Registers <code>$.fn.Tooltip</code>. Same engine as the vanilla build.</p>
+
+      <h2>1 · Twelve placements</h2>
+      <div class="grid3" id="placements"></div>
+      <p class="note">Every side × start / center / end. The arrow tracks the trigger's centre.</p>
+
+      <h2>2 · Collision handling — flip and shift</h2>
+      <div class="edges" id="edges">
+        <button id="e-tl" style="top:6px;left:6px">top-left corner</button>
+        <button id="e-tr" style="top:6px;right:6px">top-right corner</button>
+        <button id="e-bl" style="bottom:6px;left:6px">bottom-left</button>
+        <button id="e-br" style="bottom:6px;right:6px">bottom-right</button>
+      </div>
+      <p class="note">All four ask for <code>top</code>; the ones with no room flip to <code>bottom</code>, and all shift to stay on screen.</p>
+
+      <h2>3 · Triggers</h2>
+      <div class="row">
+        <button id="t-hover">hover + focus (default)</button>
+        <button id="t-click">click only</button>
+        <button id="t-focus">focus only — tab to me</button>
+        <button id="t-manual">manual</button>
+        <button id="t-manual-show">show it</button>
+        <button id="t-manual-hide">hide it</button>
+      </div>
+
+      <h2>4 · Interactive popover</h2>
+      <div class="row">
+        <button id="pop">Open popover</button>
+        <span class="chip" id="interactive">Interactive tooltip with a <a href="#x" style="color:#7cc4ff">link</a></span>
+      </div>
+      <p class="note">A popover gets <code>role="dialog"</code>, <code>aria-expanded</code> and click-to-toggle. Escape closes it and returns focus.</p>
+
+      <h2>5 · Content sources</h2>
+      <div class="row">
+        <button id="c-title" title="Read from the title attribute">from title</button>
+        <button id="c-html">HTML content</button>
+        <button id="c-fn">function content</button>
+        <button id="c-el">element content</button>
+        <button id="c-empty">no content — never shows</button>
+      </div>
+
+      <h2>6 · Inside a scroll container</h2>
+      <div class="scroller" id="scroller">
+        <div style="height:60px"></div>
+        <button id="in-scroll">tooltip follows this</button>
+        <div style="height:300px"></div>
+      </div>
+      <p class="note">The tooltip tracks the trigger as the panel scrolls, and hides once the trigger leaves the viewport.</p>
+
+      <h2>7 · Auto-init and delegation</h2>
+      <div class="row">
+        <button data-tooltip="Plain text straight from the attribute">data-tooltip</button>
+        <button data-tooltip="Placed to the right" data-tooltip-placement="right">with placement</button>
+        <button data-tooltip='{"content":"Configured with JSON","placement":"bottom","arrow":12}'>JSON options</button>
+      </div>
+      <div class="row" id="delegated" style="margin-top:10px">
+        <button data-tip="Delegated one">delegated 1</button>
+        <button data-tip="Delegated two">delegated 2</button>
+        <button data-tip="Delegated three">delegated 3</button>
+      </div>
+      <p class="note">The last row shares one delegated handler — instances are created on first hover.</p>
+
+      <h2>8 · Custom styling</h2>
+      <div class="row">
+        <button id="styled">className hook</button>
+        <button id="unstyled">unstyled: true</button>
+      </div>
+
+      <h2>9 · Live API</h2>
+      <div class="row">
+        <button id="api">target</button>
+        <button data-act="show">show</button>
+        <button data-act="hide">hide</button>
+        <button data-act="toggle">toggle</button>
+        <button data-act="content">setContent</button>
+        <button data-act="place">setPlacement</button>
+        <button data-act="destroy">destroy</button>
+        <button data-act="rebuild">rebuild</button>
+      </div>
+      <div class="readout" id="readout">—</div>
+
+      <div class="tall"><span class="chip" id="bottom-edge">near the page bottom — I flip up</span></div>
+    </div>
+
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="tooltip-jquery.js"></script>
+    <script>
+      $(function () {
+        const PLACEMENTS = [
+          "top-start", "top", "top-end",
+          "left-start", "left", "left-end",
+          "right-start", "right", "right-end",
+          "bottom-start", "bottom", "bottom-end",
+        ];
+        PLACEMENTS.forEach(function (p) {
+          $("<button>").text(p).attr("id", "p-" + p).appendTo("#placements")
+            .Tooltip("create", { content: "placement: " + p, placement: p });
+        });
+
+        $("#e-tl, #e-tr, #e-bl, #e-br").Tooltip("create", {
+          content: "I ask for top and correct myself if there is no room",
+          placement: "top",
+        });
+        $("#bottom-edge").Tooltip("create", {
+          content: "Not enough room below, so I flipped", placement: "bottom",
+        });
+
+        $("#t-hover").Tooltip("create", { content: "Hover or focus me" });
+        $("#t-click").Tooltip("create", { content: "Click toggles me", trigger: "click" });
+        $("#t-focus").Tooltip("create", { content: "Focus only", trigger: "focus" });
+        $("#t-manual").Tooltip("create", { content: "Only the API opens me", trigger: "manual" });
+        $("#t-manual-show").on("click", () => $("#t-manual").Tooltip("show"));
+        $("#t-manual-hide").on("click", () => $("#t-manual").Tooltip("hide"));
+
+        $("#pop").Tooltip("create", {
+          role: "dialog", html: true,
+          content: '<strong>A popover</strong><br>It holds real content you can click.<br><button id="pop-inner">A button inside</button>',
+          placement: "bottom", maxWidth: 240,
+        });
+        $("#interactive").Tooltip("create", {
+          html: true,
+          content: 'Move onto me — I stay open. <a href="#y" style="color:#7cc4ff">Another link</a>',
+          interactive: true, placement: "top",
+        });
+
+        $("#c-title").Tooltip("create", {});
+        $("#c-html").Tooltip("create", { html: true, content: "<strong>Bold</strong> and <em>italic</em>" });
+        $("#c-fn").Tooltip("create", { content: (el) => "Generated at " + el.id + " on demand" });
+        const frag = document.createElement("span");
+        frag.textContent = "A live element node";
+        $("#c-el").Tooltip("create", { content: frag });
+        $("#c-empty").Tooltip("create", { content: null });
+
+        $("#in-scroll").Tooltip("create", { content: "I follow the panel", placement: "right" });
+
+        $.Tooltip.delegate(document.getElementById("delegated"), "[data-tip]", {
+          content: (el) => el.dataset.tip, placement: "bottom",
+        });
+
+        $("#styled").Tooltip("create", { content: "Styled through className", className: "custom" });
+        $("#unstyled").Tooltip("create", { content: "No built-in look at all", unstyled: true, arrow: 0 });
+
+        /* live API */
+        const places = ["top", "right", "bottom", "left"];
+        let pi = 0;
+        function build() { $("#api").Tooltip("create", { content: "API target", placement: "top" }); }
+        build();
+
+        $("[data-act]").on("click", function () {
+          const act = this.dataset.act;
+          if (act === "rebuild") return build();
+          if (act === "destroy") return $("#api").Tooltip("destroy");
+          if (!$("#api").Tooltip("get")) return;
+          if (act === "show") $("#api").Tooltip("show");
+          if (act === "hide") $("#api").Tooltip("hide");
+          if (act === "toggle") $("#api").Tooltip("toggle");
+          if (act === "content") $("#api").Tooltip("setContent", "Changed at " + new Date().toISOString().slice(11, 19));
+          if (act === "place") $("#api").Tooltip("setPlacement", places[++pi % places.length]);
+        });
+
+        setInterval(function () {
+          const t = $("#api").Tooltip("get");
+          $("#readout").text(
+            t
+              ? "visible: " + $("#api").Tooltip("isVisible") +
+                "   placement: " + t.settings.placement +
+                "   id: " + t.id +
+                "   describedby: " + ($("#api").attr("aria-describedby") || "(none)")
+              : "destroyed — press rebuild"
+          );
+        }, 150);
+      });
+    </script>
+  </body>
+</html>

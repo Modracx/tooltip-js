@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>@modracx/tooltip-js/jquery — ES module demo</title>
+<style>
+ :root{--bg:#12141a;--panel:#1b1e27;--line:#2c3040;--text:#e8eaf0;--muted:#949bb0;--accent:#00a8ff}
+ *{box-sizing:border-box}
+ body{margin:0;padding:32px 24px 60px;background:var(--bg);color:var(--text);
+      font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+ .wrap{max-width:820px;margin:0 auto}
+ h1{font-size:22px;margin:0 0 4px}
+ h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:34px 0 10px;font-weight:600}
+ .sub{color:var(--muted);margin:0 0 8px}
+ .note{color:var(--muted);font-size:13px;margin:8px 0 0}
+ code{color:var(--accent)}
+ .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+ button{background:#232734;color:var(--text);border:1px solid var(--line);border-radius:7px;
+        padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
+ button:hover{border-color:var(--accent)}
+ .readout{margin-top:10px;color:var(--muted);font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+</style></head><body>
+ <div class="wrap">
+  <h1>@modracx/tooltip-js/jquery</h1>
+  <p class="sub">The plugin entry registers <code>$.fn.Tooltip</code> on import. Serve over HTTP.</p>
+
+  <h2>Placements</h2>
+  <div class="row">
+    <button id="b-top">top</button>
+    <button id="b-right">right</button>
+    <button id="b-bottom">bottom-start</button>
+    <button id="b-left">left-end</button>
+  </div>
+
+  <h2>Popover — role="dialog", click to toggle</h2>
+  <div class="row"><button id="pop">Open popover</button></div>
+
+  <h2>Delegated — one handler, many triggers</h2>
+  <div class="row" id="many">
+    <button data-tip="Created on first hover">one</button>
+    <button data-tip="And so was this">two</button>
+    <button data-tip="Never instantiated until used">three</button>
+  </div>
+
+  <h2>Declarative — autoInit()</h2>
+  <div class="row">
+    <button data-tooltip="Plain text from the attribute">data-tooltip</button>
+    <button data-tooltip="On the right" data-tooltip-placement="right">with placement</button>
+  </div>
+
+  <h2>Controller API</h2>
+  <div class="row">
+    <button id="api">target</button>
+    <button id="show">show</button>
+    <button id="hide">hide</button>
+    <button id="flip">cycle placement</button>
+    <button id="destroy">destroy</button>
+  </div>
+  <div class="readout" id="out">—</div>
+ </div>
+
+ <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+ <script type="module">
+  // Importing for side effects registers $.fn.Tooltip on the global jQuery.
+  import "../src/jquery.js";
+
+  $("#b-top").Tooltip("create", { content: "Above", placement: "top" });
+  $("#b-right").Tooltip("create", { content: "Beside", placement: "right" });
+  $("#b-bottom").Tooltip("create", { content: "Below, start-aligned", placement: "bottom-start" });
+  $("#b-left").Tooltip("create", { content: "Left, end-aligned", placement: "left-end" });
+
+  $("#pop").Tooltip("create", {
+    role: "dialog", html: true, placement: "bottom",
+    content: "<strong>Popover</strong><br>Interactive by default, with aria-expanded on the trigger.",
+  });
+
+  $.Tooltip.delegate(document.getElementById("many"), "[data-tip]", {
+    content: (el) => el.dataset.tip, placement: "bottom",
+  });
+  $.Tooltip.autoInit();
+
+  $("#api").Tooltip("create", { content: "Built through the plugin", placement: "top", trigger: "manual" });
+  const places = ["top", "right", "bottom", "left"];
+  let i = 0;
+  $("#show").on("click", () => $("#api").Tooltip("show"));
+  $("#hide").on("click", () => $("#api").Tooltip("hide"));
+  $("#flip").on("click", () => $("#api").Tooltip("setPlacement", places[++i % places.length]));
+  $("#destroy").on("click", () => $("#api").Tooltip("destroy"));
+
+  setInterval(() => {
+    const live = $("#api").Tooltip("get");
+    $("#out").text(
+      live
+        ? "visible " + $("#api").Tooltip("isVisible") + " · placement " + live.settings.placement
+        : "destroyed — reload to rebuild"
+    );
+  }, 150);
+ </script>
+</body></html>
