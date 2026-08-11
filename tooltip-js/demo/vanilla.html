@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>@modracx/tooltip-js — ES module demo</title>
+<style>
+ :root{--bg:#12141a;--panel:#1b1e27;--line:#2c3040;--text:#e8eaf0;--muted:#949bb0;--accent:#00a8ff}
+ *{box-sizing:border-box}
+ body{margin:0;padding:32px 24px 60px;background:var(--bg);color:var(--text);
+      font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+ .wrap{max-width:820px;margin:0 auto}
+ h1{font-size:22px;margin:0 0 4px}
+ h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:34px 0 10px;font-weight:600}
+ .sub{color:var(--muted);margin:0 0 8px}
+ .note{color:var(--muted);font-size:13px;margin:8px 0 0}
+ code{color:var(--accent)}
+ .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+ button{background:#232734;color:var(--text);border:1px solid var(--line);border-radius:7px;
+        padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
+ button:hover{border-color:var(--accent)}
+ .readout{margin-top:10px;color:var(--muted);font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+</style></head><body>
+ <div class="wrap">
+  <h1>@modracx/tooltip-js</h1>
+  <p class="sub">ES module demo — imports straight from <code>../src/index.js</code>. Serve over HTTP.</p>
+
+  <h2>Placements</h2>
+  <div class="row">
+    <button id="b-top">top</button>
+    <button id="b-right">right</button>
+    <button id="b-bottom">bottom-start</button>
+    <button id="b-left">left-end</button>
+  </div>
+
+  <h2>Popover — role="dialog", click to toggle</h2>
+  <div class="row"><button id="pop">Open popover</button></div>
+
+  <h2>Delegated — one handler, many triggers</h2>
+  <div class="row" id="many">
+    <button data-tip="Created on first hover">one</button>
+    <button data-tip="And so was this">two</button>
+    <button data-tip="Never instantiated until used">three</button>
+  </div>
+
+  <h2>Declarative — autoInit()</h2>
+  <div class="row">
+    <button data-tooltip="Plain text from the attribute">data-tooltip</button>
+    <button data-tooltip="On the right" data-tooltip-placement="right">with placement</button>
+  </div>
+
+  <h2>Positioning engine on its own</h2>
+  <div class="readout" id="calc">—</div>
+  <p class="note"><code>computePosition</code> is exported separately — no DOM required.</p>
+
+  <h2>Controller API</h2>
+  <div class="row">
+    <button id="api">target</button>
+    <button id="show">show</button>
+    <button id="hide">hide</button>
+    <button id="flip">cycle placement</button>
+    <button id="destroy">destroy</button>
+  </div>
+  <div class="readout" id="out">—</div>
+ </div>
+
+ <script type="module">
+  import Tooltip, { computePosition, createTooltip, attachTriggers } from "../src/index.js";
+
+  Tooltip.create(document.getElementById("b-top"), { content: "Above", placement: "top" });
+  Tooltip.create(document.getElementById("b-right"), { content: "Beside", placement: "right" });
+  Tooltip.create(document.getElementById("b-bottom"), { content: "Below, start-aligned", placement: "bottom-start" });
+  Tooltip.create(document.getElementById("b-left"), { content: "Left, end-aligned", placement: "left-end" });
+
+  Tooltip.create(document.getElementById("pop"), {
+    role: "dialog", html: true, placement: "bottom",
+    content: "<strong>Popover</strong><br>Interactive by default, with aria-expanded on the trigger.",
+  });
+
+  Tooltip.delegate(document.getElementById("many"), "[data-tip]", {
+    content: (el) => el.dataset.tip, placement: "bottom",
+  });
+
+  Tooltip.autoInit();
+
+  // The maths on its own, with no elements involved.
+  const result = computePosition(
+    { top: 100, left: 100, right: 200, bottom: 140, width: 100, height: 40 },
+    { width: 160, height: 32 },
+    { placement: "top", offset: 8, arrowSize: 8 }
+  );
+  document.getElementById("calc").textContent =
+    `computePosition(...) -> x ${result.x}, y ${result.y}, side ${result.side}, ` +
+    `flipped ${result.flipped}, arrow ${result.arrow ? result.arrow.offset : "none"}`;
+
+  // The granular API: element without the trigger layer, then wire it yourself.
+  const apiEl = document.getElementById("api");
+  const t = createTooltip(apiEl, { content: "Built with createTooltip", placement: "top" });
+  attachTriggers(t, { trigger: "manual" });
+
+  const places = ["top", "right", "bottom", "left"];
+  let i = 0;
+  document.getElementById("show").onclick = () => t.show();
+  document.getElementById("hide").onclick = () => t.hide();
+  document.getElementById("flip").onclick = () => t.setPlacement(places[++i % places.length]);
+  document.getElementById("destroy").onclick = () => t.destroy();
+
+  const out = document.getElementById("out");
+  t.on("position", (p) => (out.dataset.last = `${p.side}/${p.align}${p.flipped ? " (flipped)" : ""}`));
+  setInterval(() => {
+    const live = Tooltip.get(apiEl);
+    out.textContent = live
+      ? `visible ${live.isVisible} · placement ${live.settings.placement} · last ${out.dataset.last || "—"}`
+      : "destroyed — reload to rebuild";
+  }, 150);
+ </script>
+</body></html>
