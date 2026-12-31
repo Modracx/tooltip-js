@@ -92,3 +92,45 @@ export function autoTargets(root, hasTooltip) {
   // Skip anything already initialised so autoInit is safe to call repeatedly.
   return found.filter((el) => !hasTooltip(el));
 }
+
+/**
+ * Watch `scope` and report `[data-tooltip]` elements that come, go or change.
+ * One element with broken JSON must not stop the rest, so errors are logged.
+ */
+export function observeTargets(scope, { add, change, remove }) {
+  const attempt = (fn, node) => {
+    try {
+      fn(node);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+  const each = (node, fn) => {
+    if (node.nodeType !== 1) return;
+    if (node.matches(AUTO_SELECTOR)) attempt(fn, node);
+    node.querySelectorAll(AUTO_SELECTOR).forEach((el) => attempt(fn, el));
+  };
+
+  const observer = new MutationObserver((records) => {
+    records.forEach((record) => {
+      if (record.type === "attributes") {
+        attempt(record.target.matches(AUTO_SELECTOR) ? change : remove, record.target);
+        return;
+      }
+      // An element that was only moved is connected again by now.
+      record.removedNodes.forEach((node) => {
+        if (!node.isConnected) each(node, remove);
+      });
+      record.addedNodes.forEach((node) => {
+        if (node.isConnected) each(node, add);
+      });
+    });
+  });
+  observer.observe(scope, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-tooltip"],
+  });
+  return () => observer.disconnect();
+}

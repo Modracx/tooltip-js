@@ -46,15 +46,34 @@ export function createEmitter() {
         if (i !== -1) list.splice(i, 1);
       };
     },
+    /** Returns false when any handler returned false, which vetoes `before*`. */
     emit(name, payload) {
       const list = handlers[name];
-      if (!list) return;
-      list.slice().forEach((fn) => fn(payload));
+      if (!list) return true;
+      let allowed = true;
+      list.slice().forEach((fn) => {
+        if (fn(payload) === false) allowed = false;
+      });
+      return allowed;
     },
     clear() {
       Object.keys(handlers).forEach((k) => delete handlers[k]);
     },
   };
+}
+
+function isFixed(el) {
+  return getComputedStyle(el).position === "fixed";
+}
+
+export function isThenable(value) {
+  return !!value && typeof value.then === "function";
+}
+
+/** Put an attribute back to a value read earlier with getAttribute(). */
+export function restoreAttribute(el, name, value) {
+  if (value === null) el.removeAttribute(name);
+  else el.setAttribute(name, value);
 }
 
 /**
@@ -63,13 +82,14 @@ export function createEmitter() {
  */
 export function scrollParents(el) {
   const out = [];
-  let node = el.parentElement;
+  // A fixed element does not move with, and is not clipped by, its ancestors.
+  let node = isFixed(el) ? null : el.parentElement;
   while (node && node !== document.body && node !== document.documentElement) {
     const cs = getComputedStyle(node);
-    if (/auto|scroll|overlay|hidden/.test(cs.overflow + cs.overflowY + cs.overflowX)) {
+    if (/auto|scroll|overlay|hidden|clip/.test(cs.overflow + cs.overflowY + cs.overflowX)) {
       out.push(node);
     }
-    node = node.parentElement;
+    node = cs.position === "fixed" ? null : node.parentElement;
   }
   out.push(window);
   return out;

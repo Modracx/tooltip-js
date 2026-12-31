@@ -41,8 +41,8 @@
   </head>
   <body>
     <div class="wrap">
-      <h1>tooltip-js — jQuery build</h1>
-      <p class="sub">Registers <code>$.fn.Tooltip</code>. Same engine as the vanilla build.</p>
+      <h1>tooltip-js — jQuery</h1>
+      <p class="sub">Registers <code>$.fn.Tooltip</code>. Same engine as the vanilla file.</p>
 
       <h2>1 · Twelve placements</h2>
       <div class="grid3" id="placements"></div>
@@ -123,6 +123,23 @@
       </div>
       <div class="readout" id="readout">—</div>
 
+      <h2>10 · New in 1.1.0</h2>
+      <div class="row">
+        <button id="n-auto">placement: auto</button>
+        <button id="n-light">theme: light</button>
+        <button id="n-follow">followCursor</button>
+        <button id="n-async">async content</button>
+        <button id="n-error">async, fails</button>
+        <button id="n-close">popover + close button</button>
+        <button id="n-veto">beforeShow vetoes the first try</button>
+      </div>
+      <div class="row" id="n-group" style="margin-top:10px">
+        <button>group 1</button><button>group 2</button><button>group 3</button>
+      </div>
+      <div class="row" id="n-observe" style="margin-top:10px">
+        <button id="n-add">add a [data-tooltip] button</button>
+      </div>
+
       <div class="tall"><span class="chip" id="bottom-edge">near the page bottom — I flip up</span></div>
     </div>
 
@@ -201,6 +218,26 @@
           if (act === "content") $("#api").Tooltip("setContent", "Changed at " + new Date().toISOString().slice(11, 19));
           if (act === "place") $("#api").Tooltip("setPlacement", places[++pi % places.length]);
         });
+
+        /* 10 — new in 1.1.0 */
+        $("#n-auto").Tooltip("create", { content: "Whichever side has most room", placement: "auto" });
+        $("#n-light").Tooltip("create", { content: "Light theme", theme: "light" });
+        $("#n-follow").Tooltip("create", { content: "Following", followCursor: true });
+        $("#n-async").Tooltip("create", {
+          content: () => new Promise((done) => setTimeout(done, 800, "Loaded")),
+        });
+        $("#n-error").Tooltip("create", {
+          content: () => new Promise((_, fail) => setTimeout(fail, 800, new Error("offline"))),
+        });
+        $("#n-close").Tooltip("create", {
+          role: "dialog", content: "Focus moves in and back out", closeButton: true, placement: "bottom",
+        });
+        let tries = 0;
+        $("#n-veto").Tooltip("create", { content: "Second time lucky" }).Tooltip("get")
+          .on("beforeShow", () => ++tries > 1);
+        $("#n-group button").Tooltip("create", { content: "Grouped", group: "g", delay: { show: 500, hide: 80 } });
+        $("#n-add").on("click", () => $("<button>").text("new").attr("data-tooltip", "Picked up").appendTo("#n-observe"));
+        $.Tooltip.observe(document.getElementById("n-observe"));
 
         setInterval(function () {
           const t = $("#api").Tooltip("get");

@@ -1,10 +1,10 @@
 # tooltip-js
 
 Tooltips and popovers for the web — twelve placements with flip-and-shift
-collision handling, hover/focus/click/manual triggers, interactive popovers,
-delegation and proper ARIA. Zero dependencies.
+collision handling, automatic placement, groups, themes, async content,
+interactive popovers, delegation and proper ARIA. Zero dependencies.
 
-Three ways to use it, one engine behind all three.
+Three separate versions: vanilla JS, jQuery and an npm package.
 
 ---
 
@@ -12,13 +12,13 @@ Three ways to use it, one engine behind all three.
 
 | Path | What it is |
 | --- | --- |
-| `tooltip-js/` | The npm package — ES modules, TypeScript types, demos. The source of truth. |
-| `vanilla/` | Standalone `<script>` build. Attaches `window.Tooltip`. |
-| `jquery/` | Standalone `<script>` build. Registers `$.fn.Tooltip`. |
-| `build.mjs` | Generates both standalone builds from `tooltip-js/src`. |
+| `tooltip-js/` | The npm package — ES modules, TypeScript types. |
+| `vanilla/` | Standalone `<script>` file. Attaches `window.Tooltip`. |
+| `jquery/` | Standalone `<script>` file. Registers `$.fn.Tooltip`. |
+| `demo/` | Interactive demo page. Runs from `tooltip-js/src`. |
 
-The two standalone builds are **generated** — edit `tooltip-js/src` and run
-`node build.mjs`, never edit them by hand.
+The three versions are independent: each folder works on its own, with no build
+step. A change to one has to be made in the others by hand.
 
 ---
 
@@ -68,20 +68,33 @@ Individual `data-tooltip-*` attributes override either.
 ```js
 Tooltip.create(el, {
   // tooltip
-  content: null,          // string, Element, function, or the title attribute
+  content: null,          // string, Element, promise, function, or the title attribute
+  loading: "Loading…",    // while a promise is pending
+  loadError: "Could not load this.",
+  cacheContent: true,
   html: false,
-  placement: "top",       // side + optional -start / -end
+  placement: "top",       // side or "auto" + optional -start / -end
   offset: 8,
   padding: 8,             // minimum distance from the viewport edge
   flip: true,
+  fallbackPlacements: null, // ["right", "bottom"]
   shift: true,
   arrow: 8,               // 0 removes it
   animation: 140,
   className: null,
+  theme: "dark",          // "light" | "auto"
   unstyled: false,
   maxWidth: 260,
   role: "tooltip",        // or "dialog" for a popover
   boundary: null,
+  followCursor: false,    // true | "x" | "y"
+  group: null,            // same name = one open at a time
+
+  // popovers
+  label: null,
+  closeButton: false,
+  closeLabel: "Close",
+  autoFocus: null,
 
   // triggers
   trigger: ["hover", "focus"],
@@ -103,11 +116,13 @@ const t = Tooltip.create(el, { content: "Hello" });
 t.show(); t.hide(); t.toggle();
 t.setContent("Updated");
 t.setPlacement("right");
+t.setOptions({ theme: "light" });
 t.destroy();            // restores the trigger's attributes exactly
 
 t.isVisible; t.element; t.id;
 
 t.on("position", ({ side, flipped }) => { /* ... */ });
+t.on("beforeShow", () => false);  // veto; beforeHide works too
 ```
 
 Full API, styling hooks and accessibility notes are in
@@ -117,7 +132,9 @@ Full API, styling hooks and accessibility notes are in
 
 ## How placement is corrected
 
-1. **Flip** to the opposite side if the requested one overflows — but only if
+1. **Pick the side.** `"auto"` takes the roomiest. Otherwise flip to a
+   `fallbackPlacements` entry, or the opposite side, if the requested one
+   overflows — but only if
    the opposite is genuinely roomier, or a tooltip taller than the viewport
    would flap back and forth on every reposition.
 2. **Shift** along the cross axis until it is on screen, respecting `padding`.
@@ -126,7 +143,8 @@ Full API, styling hooks and accessibility notes are in
 
 The tooltip is `position: fixed` on `document.body`, so no `overflow: hidden`
 ancestor can clip it. It follows every scrollable ancestor, coalesced to one
-reposition per frame, and hides when the trigger scrolls out of view.
+reposition per frame, and hides when the trigger scrolls out of view or is
+removed.
 
 ---
 
@@ -140,8 +158,9 @@ Tooltip.delegate(document.body, "[data-tip]", {
 });
 ```
 
-Instances are created on first hover or focus. Elements added later are picked
-up with no re-scan.
+Instances are created on first use. Elements added later are picked up with no
+re-scan. For `[data-tooltip]` markup, `Tooltip.autoInit(document, { observe: true })`
+does the same.
 
 ---
 
@@ -151,10 +170,9 @@ up with no re-scan.
 python3 -m http.server 8000
 ```
 
-- `vanilla/index-vanilla-js-test.html` — standalone build
-- `jquery/index-jquery-test.html` — standalone build
-- `tooltip-js/demo/vanilla.html` — ES modules, straight from `src/`
-- `tooltip-js/demo/jquery.html` — ES modules, plugin entry point
+- `demo/` — interactive demo: change options live and copy the code
+- `vanilla/index-vanilla-js-test.html` — standalone file
+- `jquery/index-jquery-test.html` — standalone file
 
 ---
 
@@ -170,14 +188,6 @@ attached — so a user is not given two competing descriptions — and restored 
 
 A tooltip on a non-focusable element is still invisible to keyboard users. Put
 them on buttons and links, or give the trigger a `tabindex`.
-
----
-
-## Building
-
-```bash
-node build.mjs
-```
 
 ---
 

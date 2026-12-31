@@ -41,7 +41,7 @@
   </head>
   <body>
     <div class="wrap">
-      <h1>tooltip-js — vanilla build</h1>
+      <h1>tooltip-js — vanilla</h1>
       <p class="sub">Standalone <code>window.Tooltip</code>. No dependencies.</p>
 
       <h2>1 · Twelve placements</h2>
@@ -122,6 +122,23 @@
         <button data-act="rebuild">rebuild</button>
       </div>
       <div class="readout" id="readout">—</div>
+
+      <h2>10 · New in 1.1.0</h2>
+      <div class="row">
+        <button id="n-auto">placement: auto</button>
+        <button id="n-light">theme: light</button>
+        <button id="n-follow">followCursor</button>
+        <button id="n-async">async content</button>
+        <button id="n-error">async, fails</button>
+        <button id="n-close">popover + close button</button>
+        <button id="n-veto">beforeShow vetoes the first try</button>
+      </div>
+      <div class="row" id="n-group" style="margin-top:10px">
+        <button>group 1</button><button>group 2</button><button>group 3</button>
+      </div>
+      <div class="row" id="n-observe" style="margin-top:10px">
+        <button id="n-add">add a [data-tooltip] button</button>
+      </div>
 
       <div class="tall"><span class="chip" id="bottom-edge">near the page bottom — I flip up</span></div>
     </div>
@@ -237,6 +254,33 @@
           if (act === "place") t.setPlacement(places[++pi % places.length]);
         };
       });
+
+      /* 10 — new in 1.1.0 */
+      Tooltip.create(document.getElementById("n-auto"), { content: "Whichever side has most room", placement: "auto" });
+      Tooltip.create(document.getElementById("n-light"), { content: "Light theme", theme: "light" });
+      Tooltip.create(document.getElementById("n-follow"), { content: "Following", followCursor: true });
+      Tooltip.create(document.getElementById("n-async"), {
+        content: () => new Promise((done) => setTimeout(done, 800, "Loaded")),
+      });
+      Tooltip.create(document.getElementById("n-error"), {
+        content: () => new Promise((_, fail) => setTimeout(fail, 800, new Error("offline"))),
+      });
+      Tooltip.create(document.getElementById("n-close"), {
+        role: "dialog", content: "Focus moves in and back out", closeButton: true, placement: "bottom",
+      });
+      let tries = 0;
+      Tooltip.create(document.getElementById("n-veto"), { content: "Second time lucky" })
+        .on("beforeShow", () => ++tries > 1);
+      document.querySelectorAll("#n-group button").forEach((el) => {
+        Tooltip.create(el, { content: "Grouped", group: "g", delay: { show: 500, hide: 80 } });
+      });
+      document.getElementById("n-add").onclick = () => {
+        const b = document.createElement("button");
+        b.textContent = "new";
+        b.dataset.tooltip = "Picked up";
+        document.getElementById("n-observe").appendChild(b);
+      };
+      Tooltip.observe(document.getElementById("n-observe"));
 
       setInterval(() => {
         const t = Tooltip.get(apiEl);

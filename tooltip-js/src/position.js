@@ -8,12 +8,12 @@ import { clamp } from "./core.js";
 export const SIDES = ["top", "bottom", "left", "right"];
 export const ALIGNMENTS = ["start", "center", "end"];
 
-/** "top-start" -> { side: "top", align: "start" } */
+/** "top-start" -> { side: "top", align: "start" }. "auto" is a valid side too. */
 export function parsePlacement(placement) {
   const [side, align = "center"] = String(placement).split("-");
-  if (SIDES.indexOf(side) === -1) {
+  if (side !== "auto" && SIDES.indexOf(side) === -1) {
     throw new TypeError(
-      `tooltip-js: placement side must be one of ${SIDES.join(", ")}, got "${side}"`
+      `tooltip-js: placement side must be one of ${SIDES.join(", ")}, auto, got "${side}"`
     );
   }
   if (ALIGNMENTS.indexOf(align) === -1) {
@@ -60,11 +60,17 @@ function overflowOf(x, y, tip, bounds) {
   };
 }
 
+/** Accepts ["left", "bottom"] or "left, bottom". */
+export function normalisePlacements(value) {
+  if (!value) return [];
+  return Array.isArray(value) ? value : String(value).split(/[\s,]+/).filter(Boolean);
+}
+
 /**
  * Work out where to put `tip` relative to `anchor`.
  *
- * Order matters: flip to the opposite side first if the preferred one does not
- * fit, then shift along the cross axis to stay on screen, then place the arrow
+ * Order matters: settle the side first — the roomiest for "auto", otherwise the
+ * preferred one, a fallback or its opposite — then shift along the cross axis to stay on screen, then place the arrow
  * against the anchor's centre — which may no longer be the tooltip's centre
  * once shifting has moved it.
  */
@@ -74,6 +80,7 @@ export function computePosition(anchor, tip, options) {
     offset = 8,
     padding = 8,
     flip = true,
+    fallbackPlacements = null,
     shift = true,
     arrowSize = 0,
     boundary = null,
@@ -93,27 +100,40 @@ export function computePosition(anchor, tip, options) {
     bottom: view.bottom - padding,
   };
 
-  let side = requested.side;
-  let align = requested.align;
   const gap = offset + arrowSize;
 
-  let { x, y } = rawCoords(anchor, tip, side, align, gap);
-
-  if (flip) {
-    const over = overflowOf(x, y, tip, bounds);
-    if (over[side] > 0) {
-      // Only flip if the opposite side is genuinely roomier — otherwise a
-      // tooltip taller than the viewport would flap between the two.
-      const alt = OPPOSITE[side];
-      const altCoords = rawCoords(anchor, tip, alt, align, gap);
-      const altOver = overflowOf(altCoords.x, altCoords.y, tip, bounds)[alt];
-      if (altOver < over[side]) {
-        side = alt;
-        x = altCoords.x;
-        y = altCoords.y;
-      }
-    }
+  /** Coordinates for one side, and how far it overflows along its own axis. */
+  function attempt(side, align) {
+    const { x, y } = rawCoords(anchor, tip, side, align, gap);
+    return { side, align, x, y, over: overflowOf(x, y, tip, bounds)[side] };
   }
+
+  /** The candidate that overflows least, i.e. has most room. First one wins ties. */
+  function roomiest(candidates) {
+    return candidates.reduce((best, c) => (c.over < best.over ? c : best));
+  }
+
+  function resolve(p) {
+    return p.side === "auto"
+      ? roomiest(SIDES.map((side) => attempt(side, p.align)))
+      : attempt(p.side, p.align);
+  }
+
+  let chosen = resolve(requested);
+
+  if (flip && requested.side !== "auto" && chosen.over > 0) {
+    const fallbacks = normalisePlacements(fallbackPlacements);
+    // Without a list, the opposite side is the only fallback. Either way the
+    // move only happens if it is genuinely roomier — otherwise a tooltip taller
+    // than the viewport would flap between the two.
+    const others = fallbacks.length
+      ? fallbacks.map((p) => resolve(parsePlacement(p)))
+      : [attempt(OPPOSITE[chosen.side], chosen.align)];
+    chosen = others.find((c) => c.over <= 0) || roomiest([chosen].concat(others));
+  }
+
+  const { side, align } = chosen;
+  let { x, y } = chosen;
 
   if (shift) {
     if (isVertical(side)) x = clamp(x, bounds.left, bounds.right - tip.width);
@@ -147,22 +167,27 @@ export function computePosition(anchor, tip, options) {
     side,
     align,
     /** True when the tooltip ended up somewhere other than requested. */
-    flipped: side !== requested.side,
+    flipped: requested.side !== "auto" && side !== requested.side,
     arrow,
   };
 }
 
 /**
- * Is the anchor still visible inside its scroll container? A tooltip left
- * floating over a trigger that has scrolled out of a panel looks like a bug.
+ * Is the anchor still visible, both in the viewport and inside every ancestor
+ * that clips it? A tooltip left floating over a trigger that has scrolled out
+ * of a panel looks like a bug.
  */
-export function anchorIsVisible(anchorEl) {
+export function anchorIsVisible(anchorEl, clippers = []) {
   const rect = anchorEl.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return false;
-  return (
-    rect.bottom > 0 &&
-    rect.right > 0 &&
-    rect.top < window.innerHeight &&
-    rect.left < window.innerWidth
-  );
+  const view = { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight };
+  return [view]
+    .concat(clippers.map((el) => el.getBoundingClientRect()))
+    .every(
+      (box) =>
+        rect.bottom > box.top &&
+        rect.right > box.left &&
+        rect.top < box.bottom &&
+        rect.left < box.right
+    );
 }

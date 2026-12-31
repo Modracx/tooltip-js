@@ -3,7 +3,7 @@
  * Kenneth D'silva (Modracx), Copyright (c) 2026
  * Licensed under the MIT License – https://opensource.org/licenses/MIT
  */
-import { create, clear, autoInit, delegate } from "./index.js";
+import Tooltip, { create, clear } from "./index.js";
 import { getTooltip } from "./tooltip.js";
 
 /** Methods that read from the first element instead of iterating the set. */
@@ -23,6 +23,7 @@ const ACTIONS = {
   update: (c) => c.update(),
   setContent: (c, a) => c.setContent(a),
   setPlacement: (c, a) => c.setPlacement(a),
+  setOptions: (c, a) => c.setOptions(a),
 };
 
 /**
@@ -67,7 +68,7 @@ export function registerTooltipPlugin($) {
   };
 
   // Also exposed as a plain object for callers that skip the plugin wrapper.
-  $.Tooltip = { create, clear, get: getTooltip, autoInit, delegate };
+  $.Tooltip = Tooltip;
 
   return $;
 }
