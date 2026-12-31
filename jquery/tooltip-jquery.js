@@ -3,12 +3,11 @@
  * Kenneth D'silva (Modracx), Copyright (c) 2026
  * Licensed under the MIT License – https://opensource.org/licenses/MIT
  *
- * Standalone script-tag build. Registers $.fn.Tooltip.
- * GENERATED FROM tooltip-js/src BY build.mjs — DO NOT EDIT BY HAND.
+ * Standalone file, needs jQuery. Registers $.fn.Tooltip.
  */
 (function ($) {
   /* ---------------------------------------------------------------- *
-   * core.js
+   * core
    * ---------------------------------------------------------------- */
 
   /** Teardown handle stashed on the trigger element. */
@@ -53,15 +52,34 @@
           if (i !== -1) list.splice(i, 1);
         };
       },
+      /** Returns false when any handler returned false, which vetoes `before*`. */
       emit(name, payload) {
         const list = handlers[name];
-        if (!list) return;
-        list.slice().forEach((fn) => fn(payload));
+        if (!list) return true;
+        let allowed = true;
+        list.slice().forEach((fn) => {
+          if (fn(payload) === false) allowed = false;
+        });
+        return allowed;
       },
       clear() {
         Object.keys(handlers).forEach((k) => delete handlers[k]);
       },
     };
+  }
+
+  function isFixed(el) {
+    return getComputedStyle(el).position === "fixed";
+  }
+
+  function isThenable(value) {
+    return !!value && typeof value.then === "function";
+  }
+
+  /** Put an attribute back to a value read earlier with getAttribute(). */
+  function restoreAttribute(el, name, value) {
+    if (value === null) el.removeAttribute(name);
+    else el.setAttribute(name, value);
   }
 
   /**
@@ -70,13 +88,14 @@
    */
   function scrollParents(el) {
     const out = [];
-    let node = el.parentElement;
+    // A fixed element does not move with, and is not clipped by, its ancestors.
+    let node = isFixed(el) ? null : el.parentElement;
     while (node && node !== document.body && node !== document.documentElement) {
       const cs = getComputedStyle(node);
-      if (/auto|scroll|overlay|hidden/.test(cs.overflow + cs.overflowY + cs.overflowX)) {
+      if (/auto|scroll|overlay|hidden|clip/.test(cs.overflow + cs.overflowY + cs.overflowX)) {
         out.push(node);
       }
-      node = node.parentElement;
+      node = cs.position === "fixed" ? null : node.parentElement;
     }
     out.push(window);
     return out;
@@ -91,18 +110,51 @@
   }
 
   /* ---------------------------------------------------------------- *
-   * position.js
+   * group
+   * ---------------------------------------------------------------- */
+
+  /** How long after closing a group still counts as in use, in ms. */
+  const WARM_MS = 300;
+
+  /** name -> { open, closedAt } */
+  const groups = new Map();
+
+  /** Make `controller` the open member, closing whichever one was. */
+  function openInGroup(name, controller) {
+    if (!name) return;
+    const previous = groups.get(name);
+    groups.set(name, { open: controller, closedAt: 0 });
+    if (previous && previous.open && previous.open !== controller) {
+      previous.open.hide(true);
+    }
+  }
+
+  function closeInGroup(name, controller) {
+    const group = name && groups.get(name);
+    // A member closed because another opened must not clear the newcomer.
+    if (!group || group.open !== controller) return;
+    groups.set(name, { open: null, closedAt: Date.now() });
+  }
+
+  /** Has a member just been showing? Then the next one should not make them wait. */
+  function groupIsWarm(name) {
+    const group = name && groups.get(name);
+    return !!group && (!!group.open || Date.now() - group.closedAt < WARM_MS);
+  }
+
+  /* ---------------------------------------------------------------- *
+   * position
    * ---------------------------------------------------------------- */
 
   const SIDES = ["top", "bottom", "left", "right"];
   const ALIGNMENTS = ["start", "center", "end"];
 
-  /** "top-start" -> { side: "top", align: "start" } */
+  /** "top-start" -> { side: "top", align: "start" }. "auto" is a valid side too. */
   function parsePlacement(placement) {
     const [side, align = "center"] = String(placement).split("-");
-    if (SIDES.indexOf(side) === -1) {
+    if (side !== "auto" && SIDES.indexOf(side) === -1) {
       throw new TypeError(
-        `tooltip-js: placement side must be one of ${SIDES.join(", ")}, got "${side}"`
+        `tooltip-js: placement side must be one of ${SIDES.join(", ")}, auto, got "${side}"`
       );
     }
     if (ALIGNMENTS.indexOf(align) === -1) {
@@ -149,11 +201,17 @@
     };
   }
 
+  /** Accepts ["left", "bottom"] or "left, bottom". */
+  function normalisePlacements(value) {
+    if (!value) return [];
+    return Array.isArray(value) ? value : String(value).split(/[\s,]+/).filter(Boolean);
+  }
+
   /**
    * Work out where to put `tip` relative to `anchor`.
    *
-   * Order matters: flip to the opposite side first if the preferred one does not
-   * fit, then shift along the cross axis to stay on screen, then place the arrow
+   * Order matters: settle the side first — the roomiest for "auto", otherwise the
+   * preferred one, a fallback or its opposite — then shift along the cross axis to stay on screen, then place the arrow
    * against the anchor's centre — which may no longer be the tooltip's centre
    * once shifting has moved it.
    */
@@ -163,6 +221,7 @@
       offset = 8,
       padding = 8,
       flip = true,
+      fallbackPlacements = null,
       shift = true,
       arrowSize = 0,
       boundary = null,
@@ -182,27 +241,40 @@
       bottom: view.bottom - padding,
     };
 
-    let side = requested.side;
-    let align = requested.align;
     const gap = offset + arrowSize;
 
-    let { x, y } = rawCoords(anchor, tip, side, align, gap);
-
-    if (flip) {
-      const over = overflowOf(x, y, tip, bounds);
-      if (over[side] > 0) {
-        // Only flip if the opposite side is genuinely roomier — otherwise a
-        // tooltip taller than the viewport would flap between the two.
-        const alt = OPPOSITE[side];
-        const altCoords = rawCoords(anchor, tip, alt, align, gap);
-        const altOver = overflowOf(altCoords.x, altCoords.y, tip, bounds)[alt];
-        if (altOver < over[side]) {
-          side = alt;
-          x = altCoords.x;
-          y = altCoords.y;
-        }
-      }
+    /** Coordinates for one side, and how far it overflows along its own axis. */
+    function attempt(side, align) {
+      const { x, y } = rawCoords(anchor, tip, side, align, gap);
+      return { side, align, x, y, over: overflowOf(x, y, tip, bounds)[side] };
     }
+
+    /** The candidate that overflows least, i.e. has most room. First one wins ties. */
+    function roomiest(candidates) {
+      return candidates.reduce((best, c) => (c.over < best.over ? c : best));
+    }
+
+    function resolve(p) {
+      return p.side === "auto"
+        ? roomiest(SIDES.map((side) => attempt(side, p.align)))
+        : attempt(p.side, p.align);
+    }
+
+    let chosen = resolve(requested);
+
+    if (flip && requested.side !== "auto" && chosen.over > 0) {
+      const fallbacks = normalisePlacements(fallbackPlacements);
+      // Without a list, the opposite side is the only fallback. Either way the
+      // move only happens if it is genuinely roomier — otherwise a tooltip taller
+      // than the viewport would flap between the two.
+      const others = fallbacks.length
+        ? fallbacks.map((p) => resolve(parsePlacement(p)))
+        : [attempt(OPPOSITE[chosen.side], chosen.align)];
+      chosen = others.find((c) => c.over <= 0) || roomiest([chosen].concat(others));
+    }
+
+    const { side, align } = chosen;
+    let { x, y } = chosen;
 
     if (shift) {
       if (isVertical(side)) x = clamp(x, bounds.left, bounds.right - tip.width);
@@ -236,36 +308,49 @@
       side,
       align,
       /** True when the tooltip ended up somewhere other than requested. */
-      flipped: side !== requested.side,
+      flipped: requested.side !== "auto" && side !== requested.side,
       arrow,
     };
   }
 
   /**
-   * Is the anchor still visible inside its scroll container? A tooltip left
-   * floating over a trigger that has scrolled out of a panel looks like a bug.
+   * Is the anchor still visible, both in the viewport and inside every ancestor
+   * that clips it? A tooltip left floating over a trigger that has scrolled out
+   * of a panel looks like a bug.
    */
-  function anchorIsVisible(anchorEl) {
+  function anchorIsVisible(anchorEl, clippers = []) {
     const rect = anchorEl.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return false;
-    return (
-      rect.bottom > 0 &&
-      rect.right > 0 &&
-      rect.top < window.innerHeight &&
-      rect.left < window.innerWidth
-    );
+    const view = { top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight };
+    return [view]
+      .concat(clippers.map((el) => el.getBoundingClientRect()))
+      .every(
+        (box) =>
+          rect.bottom > box.top &&
+          rect.right > box.left &&
+          rect.top < box.bottom &&
+          rect.left < box.right
+      );
   }
 
   /* ---------------------------------------------------------------- *
-   * tooltip.js
+   * tooltip
    * ---------------------------------------------------------------- */
 
   const tooltipDefaults = {
-    /** Text, HTML, an Element, or a function given the trigger. */
+    /** Text, HTML, an Element, a promise of one, or a function given the trigger. */
     content: null,
+    /** Shown while promised content is on its way. */
+    // Escaped: a classic script is read in the page's charset, which may not be UTF-8.
+    loading: "Loading\u2026",
+    /** Shown when promised content is rejected. The next show tries again. */
+    loadError: "Could not load this.",
+    /** Keep resolved content instead of asking for it on every show. */
+    cacheContent: true,
     /** Treat string content as HTML rather than text. */
     html: false,
-    /** "top" | "bottom" | "left" | "right", optionally "-start" / "-end". */
+    /** "top" | "bottom" | "left" | "right", optionally "-start" / "-end",
+     *  or "auto" for whichever side has the most room. */
     placement: "top",
     /** Px between the trigger and the tooltip, arrow included. */
     offset: 8,
@@ -273,6 +358,8 @@
     padding: 8,
     /** Flip to the opposite side when the preferred one does not fit. */
     flip: true,
+    /** Placements to try, in order, instead of only the opposite side. */
+    fallbackPlacements: null,
     /** Slide along the cross axis to stay on screen. */
     shift: true,
     /** Draw an arrow pointing at the trigger. `0` removes it. */
@@ -281,6 +368,8 @@
     animation: 140,
     /** Extra class for the tooltip element, for your own styling. */
     className: null,
+    /** "dark" | "light" | "auto", which follows the system setting. */
+    theme: "dark",
     /** Skip the built-in look entirely and style it yourself. */
     unstyled: false,
     /** Widest the tooltip may get before wrapping. */
@@ -294,6 +383,18 @@
     role: "tooltip",
     /** Constrain to this element's box instead of the viewport. */
     boundary: null,
+    /** Follow the pointer: true, or "x" / "y" for one axis only. */
+    followCursor: false,
+    /** Tooltips sharing a name: one open at a time, no delay between them. */
+    group: null,
+    /** Popovers: accessible name. Defaults to the trigger's own label. */
+    label: null,
+    /** Popovers: add a close button. */
+    closeButton: false,
+    /** Accessible name of the close button. */
+    closeLabel: "Close",
+    /** Move focus inside on open. `null` means popovers opened by click. */
+    autoFocus: null,
     /** z-index for the tooltip. */
     zIndex: 2147482000,
   };
@@ -303,16 +404,44 @@
     top: "0",
     left: "0",
     margin: "0",
-    padding: "6px 10px",
-    borderRadius: "6px",
-    background: "#1f2430",
-    color: "#f2f4f8",
-    font: "13px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
-    boxShadow: "0 6px 20px rgba(0, 0, 0, 0.28)",
+    padding: "var(--tooltip-padding, 6px 10px)",
+    borderRadius: "var(--tooltip-radius, 6px)",
+    font: "var(--tooltip-font, 13px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif)",
+    outline: "none",
     pointerEvents: "none",
     // Positioned before it is measured, so it must not affect layout meanwhile.
     width: "max-content",
   };
+
+  const THEMES = {
+    dark: {
+      background: "var(--tooltip-bg, #1f2430)",
+      color: "var(--tooltip-color, #f2f4f8)",
+      boxShadow: "var(--tooltip-shadow, 0 6px 20px rgba(0, 0, 0, 0.28))",
+    },
+    light: {
+      background: "var(--tooltip-bg, #ffffff)",
+      color: "var(--tooltip-color, #1f2430)",
+      boxShadow:
+        "var(--tooltip-shadow, 0 0 0 1px rgba(31, 36, 48, 0.12), 0 6px 20px rgba(0, 0, 0, 0.18))",
+    },
+  };
+
+  const FOCUSABLE =
+    "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), " +
+    "select:not([disabled]), textarea:not([disabled]), [contenteditable=true], " +
+    '[tabindex]:not([tabindex="-1"])';
+
+  /** Throw on a bad option before anything has been changed. */
+  function checkOptions(options) {
+    if (options.placement !== undefined) parsePlacement(options.placement);
+    normalisePlacements(options.fallbackPlacements).forEach(parsePlacement);
+    if (options.theme !== undefined && options.theme !== "auto" && !THEMES[options.theme]) {
+      throw new TypeError(
+        `tooltip-js: theme must be one of dark, light, auto, got "${options.theme}"`
+      );
+    }
+  }
 
   /**
    * Build a tooltip bound to `trigger`. The element is created once and kept out
@@ -321,19 +450,28 @@
    */
   function createTooltip(trigger, options = {}) {
     if (!trigger) throw new TypeError("createTooltip: a trigger element is required");
+    checkOptions(options);
     clearTooltip(trigger);
 
     const settings = { ...tooltipDefaults, ...options };
     const emitter = createEmitter();
     const id = uniqueId("tooltip-js");
-    const isPopover = settings.role === "dialog";
+    const isPopover = () => settings.role === "dialog";
 
     let visible = false;
+    let destroyed = false;
+    let restoringFocus = false;
     let tip = null;
     let arrowEl = null;
+    let closeEl = null;
     let hideTimer = null;
     let listening = [];
+    let clippers = [];
     let frame = null;
+    let cursor = null;
+    /** The promise being waited for, and the last value one resolved to. */
+    let pending = null;
+    let loaded = null;
 
     const reduced = () => prefersReducedMotion();
     const ms = () => (reduced() ? 0 : settings.animation);
@@ -342,28 +480,81 @@
      * Content
      * ------------------------------------------------------------------ */
 
-    function resolveContent() {
-      const c =
-        typeof settings.content === "function"
-          ? settings.content(trigger)
-          : settings.content;
-      if (c == null || c === "") return null;
-      return c;
-    }
+    /** Put `c` in the tooltip. False, and no change, when there is nothing to say. */
+    function fill(c) {
+      if (c == null || c === "") return false;
+      const hadFocus = tip.contains(document.activeElement);
 
-    function fillContent(el) {
-      const c = resolveContent();
-      if (c == null) return false;
       if (c instanceof Element) {
-        el.textContent = "";
-        el.appendChild(c);
+        tip.textContent = "";
+        tip.appendChild(c);
       } else if (settings.html) {
         // The caller opted in; this is their own markup, not user input.
-        el.innerHTML = String(c);
+        tip.innerHTML = String(c);
       } else {
-        el.textContent = String(c);
+        tip.textContent = String(c);
       }
+      tip.removeAttribute("aria-busy");
+      if (arrowEl) tip.appendChild(arrowEl);
+      if (closeEl) tip.appendChild(closeEl);
+
+      // Replacing the content may have removed what was focused, and a popover
+      // that was still loading had nothing inside to focus yet.
+      const active = document.activeElement;
+      if (hadFocus && (active === tip || !tip.contains(active))) focusInside();
       return true;
+    }
+
+    function render() {
+      if (loaded) return fill(loaded.value);
+      if (!pending) {
+        const c =
+          typeof settings.content === "function"
+            ? settings.content(trigger)
+            : settings.content;
+        if (!isThenable(c)) return fill(c);
+        wait(c);
+      }
+      fill(settings.loading || tooltipDefaults.loading);
+      tip.setAttribute("aria-busy", "true");
+      return true;
+    }
+
+    function wait(promise) {
+      pending = promise;
+      Promise.resolve(promise).then(
+        (value) => {
+          // Superseded by setContent(), or the tooltip is gone.
+          if (pending !== promise) return;
+          pending = null;
+          if (settings.cacheContent) loaded = { value };
+          settle(value);
+          emitter.emit("load", value);
+        },
+        (error) => {
+          if (pending !== promise) return;
+          pending = null;
+          settle(settings.loadError);
+          emitter.emit("error", error);
+        }
+      );
+    }
+
+    function settle(value) {
+      if (!visible) return;
+      if (fill(value)) place();
+      else close(true, true);
+    }
+
+    function forgetContent() {
+      pending = null;
+      loaded = null;
+    }
+
+    function refreshContent() {
+      if (!visible) return;
+      if (render()) place();
+      else close(true, true);
     }
 
     /* ------------------------------------------------------------------ *
@@ -371,24 +562,55 @@
      * ------------------------------------------------------------------ */
 
     function build() {
-      if (tip) return tip;
-
-      tip = createElement(
-        "div",
-        settings.unstyled
-          ? { position: "fixed", top: "0", left: "0", width: "max-content" }
-          : { ...BASE_STYLE, maxWidth: settings.maxWidth + "px" }
-      );
+      if (tip) return;
+      tip = createElement("div");
       tip.id = id;
-      tip.setAttribute("role", settings.role);
       tip.dataset.tooltipJs = "";
-      if (settings.className) tip.className = settings.className;
+      tip.addEventListener("keydown", onTipKeydown);
+    }
+
+    function themeName() {
+      if (settings.theme !== "auto") return settings.theme;
+      return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light";
+    }
+
+    /** Bring the element in line with the settings, whatever it looked like. */
+    function dress() {
+      const theme = themeName();
+      const styled = !settings.unstyled;
+      const closable = isPopover() && settings.closeButton;
+
+      tip.removeAttribute("style");
+      Object.assign(
+        tip.style,
+        styled
+          ? { ...BASE_STYLE, ...THEMES[theme], maxWidth: settings.maxWidth + "px" }
+          : { position: "fixed", top: "0", left: "0", width: "max-content" }
+      );
       tip.style.zIndex = String(settings.zIndex);
       tip.style.opacity = "0";
-      // An interactive popover has to receive its own clicks.
-      if (isPopover) tip.style.pointerEvents = "auto";
+      // Anything the pointer may enter has to receive its events.
+      if (isPopover() || settings.interactive) tip.style.pointerEvents = "auto";
+      if (styled && closable) tip.style.paddingRight = "32px";
 
-      if (settings.arrow && !settings.unstyled) {
+      tip.className = settings.className || "";
+      tip.dataset.theme = theme;
+      tip.setAttribute("role", settings.role);
+      if (isPopover()) {
+        tip.tabIndex = -1;
+        const name =
+          settings.label || trigger.getAttribute("aria-label") || trigger.textContent.trim();
+        restoreAttribute(tip, "aria-label", name || null);
+      } else {
+        tip.removeAttribute("tabindex");
+        tip.removeAttribute("aria-label");
+      }
+
+      if (arrowEl) arrowEl.remove();
+      arrowEl = null;
+      if (settings.arrow && styled) {
         arrowEl = createElement("div", {
           position: "absolute",
           width: settings.arrow + "px",
@@ -402,26 +624,136 @@
         tip.appendChild(arrowEl);
       }
 
-      return tip;
+      if (closable) {
+        if (!closeEl) {
+          closeEl = createElement("button");
+          closeEl.type = "button";
+          closeEl.textContent = "\u00d7";
+          closeEl.dataset.tooltipClose = "";
+          closeEl.addEventListener("click", () => controller.hide());
+          tip.appendChild(closeEl);
+        }
+        closeEl.setAttribute("aria-label", settings.closeLabel);
+        closeEl.removeAttribute("style");
+        if (styled) {
+          Object.assign(closeEl.style, {
+            position: "absolute",
+            top: "4px",
+            right: "4px",
+            width: "24px",
+            height: "24px",
+            padding: "0",
+            border: "0",
+            borderRadius: "4px",
+            background: "transparent",
+            color: "inherit",
+            font: "18px/1 system-ui, sans-serif",
+            cursor: "pointer",
+          });
+        }
+      } else if (closeEl) {
+        closeEl.remove();
+        closeEl = null;
+      }
+    }
+
+    /** Place it before the first paint, or it flashes at (0, 0). */
+    function present(fade) {
+      const parent = settings.appendTo || document.body;
+      if (tip.parentNode !== parent) parent.appendChild(tip);
+      tip.style.transition = "none";
+      if (!fade) tip.style.opacity = "1";
+      place();
+      // eslint-disable-next-line no-unused-expressions
+      tip.offsetWidth;
+      // Easing the position as well would make it trail behind the pointer.
+      tip.style.transition = reduced()
+        ? "none"
+        : `opacity ${ms()}ms ease-out` +
+          (settings.followCursor ? "" : `, transform ${ms()}ms ease-out`);
+      tip.style.opacity = "1";
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Focus
+     * ------------------------------------------------------------------ */
+
+    function focusables() {
+      return Array.prototype.filter.call(
+        tip.querySelectorAll(FOCUSABLE),
+        (el) => el.getClientRects().length > 0
+      );
+    }
+
+    function focusInside() {
+      const target =
+        tip.querySelector("[autofocus]") || focusables().find((el) => el !== closeEl) || tip;
+      target.focus({ preventScroll: true });
+    }
+
+    function shouldAutoFocus() {
+      if (settings.autoFocus !== null) return !!settings.autoFocus;
+      return isPopover() && /click/.test(String(settings.trigger));
+    }
+
+    function returnFocus() {
+      // Tells the focus trigger that this is not the user arriving.
+      restoringFocus = true;
+      trigger.focus({ preventScroll: true });
+      restoringFocus = false;
+    }
+
+    /**
+     * The popover sits at the end of <body>, so tabbing past either edge would
+     * land somewhere unrelated. Close and go back to the trigger instead.
+     */
+    function onTipKeydown(e) {
+      if (e.key !== "Tab" || !isPopover()) return;
+      const list = focusables();
+      const active = document.activeElement;
+      const leaving = e.shiftKey
+        ? active === tip || active === list[0]
+        : !list.length || active === list[list.length - 1];
+      if (!leaving) return;
+      e.preventDefault();
+      controller.hide();
+      returnFocus();
     }
 
     /* ------------------------------------------------------------------ *
      * Positioning
      * ------------------------------------------------------------------ */
 
+    function anchorRect() {
+      const rect = trigger.getBoundingClientRect();
+      const follow = settings.followCursor;
+      // Shown by focus or from script: there is no pointer to follow.
+      if (!follow || !cursor) return rect;
+      const alongX = follow !== "y";
+      const alongY = follow !== "x";
+      return {
+        left: alongX ? cursor.x : rect.left,
+        right: alongX ? cursor.x : rect.right,
+        top: alongY ? cursor.y : rect.top,
+        bottom: alongY ? cursor.y : rect.bottom,
+        width: alongX ? 0 : rect.width,
+        height: alongY ? 0 : rect.height,
+      };
+    }
+
     function place() {
       if (!tip || !tip.isConnected) return;
 
-      const anchor = trigger.getBoundingClientRect();
       const box = tip.getBoundingClientRect();
       const result = computePosition(
-        anchor,
+        anchorRect(),
         { width: box.width, height: box.height },
         {
           placement: settings.placement,
           offset: settings.offset,
           padding: settings.padding,
           flip: settings.flip,
+          fallbackPlacements: settings.fallbackPlacements,
           shift: settings.shift,
           arrowSize: settings.arrow,
           boundary: settings.boundary
@@ -450,29 +782,63 @@
       return result;
     }
 
-    /** Coalesce scroll and resize bursts into one reposition per frame. */
+    /** Coalesce scroll, resize and pointer bursts into one reposition per frame. */
     function schedulePlace() {
       if (frame !== null) return;
       frame = requestAnimationFrame(() => {
         frame = null;
         if (!visible) return;
         // A trigger scrolled out of its panel should take the tooltip with it.
-        if (!anchorIsVisible(trigger)) {
-          controller.hide(true);
+        if (!anchorIsVisible(trigger, clippers)) {
+          close(true, true);
           return;
         }
         place();
       });
     }
 
+    function onPointer(e) {
+      if (!settings.followCursor || e.pointerType === "touch") return;
+      cursor = { x: e.clientX, y: e.clientY };
+      if (visible) schedulePlace();
+    }
+
+    function onPointerGone() {
+      // Keep the last spot while still showing, or it would jump as it fades.
+      if (!visible) cursor = null;
+    }
+
     function listen() {
       stopListening();
-      scrollParents(trigger).forEach((target) => {
+      const parents = scrollParents(trigger);
+      clippers = parents.filter((target) => target !== window);
+      parents.forEach((target) => {
         target.addEventListener("scroll", schedulePlace, { passive: true });
         listening.push(() => target.removeEventListener("scroll", schedulePlace));
       });
       window.addEventListener("resize", schedulePlace);
       listening.push(() => window.removeEventListener("resize", schedulePlace));
+
+      // Losing the trigger entirely (a re-render) must not strand the tooltip.
+      if (typeof MutationObserver !== "undefined") {
+        const observer = new MutationObserver(() => {
+          if (!trigger.isConnected) close(true, true);
+        });
+        const root = trigger.getRootNode();
+        observer.observe(document, { childList: true, subtree: true });
+        if (root !== document) observer.observe(root, { childList: true, subtree: true });
+        listening.push(() => observer.disconnect());
+      }
+
+      if (settings.theme === "auto" && window.matchMedia) {
+        const query = window.matchMedia("(prefers-color-scheme: dark)");
+        const retheme = () => {
+          dress();
+          present();
+        };
+        query.addEventListener("change", retheme);
+        listening.push(() => query.removeEventListener("change", retheme));
+      }
     }
 
     function stopListening() {
@@ -484,7 +850,10 @@
      * ARIA
      * ------------------------------------------------------------------ */
 
-    const hadDescribedBy = trigger.getAttribute("aria-describedby");
+    const original = {};
+    ["aria-describedby", "aria-expanded", "aria-controls", "aria-haspopup"].forEach((name) => {
+      original[name] = trigger.getAttribute(name);
+    });
     const originalTitle = trigger.getAttribute("title");
 
     // A native title would show its own tooltip on top of ours. Park it where it
@@ -498,22 +867,24 @@
       }
     }
 
-    if (isPopover) {
-      trigger.setAttribute("aria-expanded", "false");
-      trigger.setAttribute("aria-controls", id);
+    function restoreAria() {
+      Object.keys(original).forEach((name) => restoreAttribute(trigger, name, original[name]));
     }
 
     function linkAria() {
-      if (isPopover) {
-        trigger.setAttribute("aria-expanded", "true");
+      if (isPopover()) {
+        trigger.setAttribute("aria-haspopup", "dialog");
+        trigger.setAttribute("aria-controls", id);
+        trigger.setAttribute("aria-expanded", String(visible));
         return;
       }
+      if (!visible) return;
       const existing = trigger.getAttribute("aria-describedby");
       trigger.setAttribute("aria-describedby", existing ? `${existing} ${id}` : id);
     }
 
     function unlinkAria() {
-      if (isPopover) {
+      if (isPopover()) {
         trigger.setAttribute("aria-expanded", "false");
         return;
       }
@@ -527,9 +898,38 @@
       else trigger.removeAttribute("aria-describedby");
     }
 
+    linkAria();
+
     /* ------------------------------------------------------------------ *
      * Controller
      * ------------------------------------------------------------------ */
+
+    /** `force` skips beforeHide, for when staying open is not an option. */
+    function close(immediate, force) {
+      if (!visible) return;
+      if (!force && !emitter.emit("beforeHide", controller)) return;
+      visible = false;
+      cursor = null;
+      unlinkAria();
+      stopListening();
+      closeInGroup(settings.group, controller);
+      if (tip.contains(document.activeElement)) returnFocus();
+
+      const remove = function () {
+        hideTimer = null;
+        if (tip && tip.parentNode) tip.parentNode.removeChild(tip);
+      };
+
+      if (immediate || !ms()) {
+        remove();
+      } else {
+        tip.style.opacity = "0";
+        tip.style.pointerEvents = "none";
+        hideTimer = setTimeout(remove, settings.animation);
+      }
+
+      emitter.emit("hide", controller);
+    }
 
     const controller = {
       trigger,
@@ -541,59 +941,40 @@
       get isVisible() {
         return visible;
       },
+      /** True while focus is being handed back to the trigger. */
+      get isRestoringFocus() {
+        return restoringFocus;
+      },
 
       show() {
-        if (hideTimer !== null) {
-          clearTimeout(hideTimer);
-          hideTimer = null;
-        }
         if (visible) {
           place();
           return controller;
         }
+        if (destroyed || !trigger.isConnected) return controller;
+        if (!emitter.emit("beforeShow", controller)) return controller;
 
         build();
-        if (!fillContent(tip)) return controller; // nothing to say
-        if (arrowEl && !arrowEl.isConnected) tip.appendChild(arrowEl);
+        if (!render()) return controller; // nothing to say
+        // Still fading out from last time.
+        if (hideTimer !== null) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
 
-        (settings.appendTo || document.body).appendChild(tip);
+        openInGroup(settings.group, controller);
         visible = true;
-
-        // Measure and place before the first paint, or it flashes at (0, 0).
-        tip.style.transition = "none";
-        place();
-        // eslint-disable-next-line no-unused-expressions
-        tip.offsetWidth;
-        tip.style.transition = reduced()
-          ? "none"
-          : `opacity ${ms()}ms ease-out, transform ${ms()}ms ease-out`;
-        tip.style.opacity = "1";
-
+        dress();
+        present(true);
         linkAria();
         listen();
+        if (shouldAutoFocus()) focusInside();
         emitter.emit("show", controller);
         return controller;
       },
 
       hide(immediate) {
-        if (!visible) return controller;
-        visible = false;
-        unlinkAria();
-        stopListening();
-
-        const remove = function () {
-          hideTimer = null;
-          if (tip && tip.parentNode) tip.parentNode.removeChild(tip);
-        };
-
-        if (immediate || reduced() || !settings.animation) {
-          remove();
-        } else {
-          tip.style.opacity = "0";
-          hideTimer = setTimeout(remove, settings.animation);
-        }
-
-        emitter.emit("hide", controller);
+        close(immediate, false);
         return controller;
       },
 
@@ -603,26 +984,54 @@
 
       /** Swap the content and re-place. Accepts the same shapes as `content`. */
       setContent(next) {
-        settings.content = next;
-        if (visible && tip) {
-          // Rebuild in place, keeping the arrow we already created.
-          if (arrowEl) arrowEl.remove();
-          fillContent(tip);
-          if (arrowEl) tip.appendChild(arrowEl);
-          place();
-        }
-        return controller;
+        return controller.setOptions({ content: next });
       },
 
       setPlacement(placement) {
-        settings.placement = placement;
-        if (visible) place();
+        return controller.setOptions({ placement });
+      },
+
+      /** Change any options in place, whether showing or not. */
+      setOptions(next) {
+        const changes = {};
+        Object.keys(next || {}).forEach((key) => {
+          if (next[key] !== undefined) changes[key] = next[key];
+        });
+        checkOptions(changes);
+        if (destroyed) return controller;
+
+        if (visible) unlinkAria();
+        if ("role" in changes) restoreAria();
+        if ("group" in changes && visible) closeInGroup(settings.group, controller);
+        Object.assign(settings, changes);
+        linkAria();
+        emitter.emit("options", changes);
+
+        if ("content" in changes) forgetContent();
+        if (visible) {
+          if ("group" in changes) openInGroup(settings.group, controller);
+          // Moving or rewording keeps the element, so the move can be eased.
+          const light = ["content", "placement"];
+          if (Object.keys(changes).some((key) => light.indexOf(key) === -1)) {
+            dress();
+            present();
+            listen();
+          }
+          if ("content" in changes || "html" in changes) refreshContent();
+          else place();
+        }
         return controller;
       },
 
       /** Re-measure and re-place. Call after changing the trigger's size. */
       update() {
         if (visible) place();
+        return controller;
+      },
+
+      /** Hand focus back to the trigger without its focus reopening anything. */
+      returnFocus() {
+        returnFocus();
         return controller;
       },
 
@@ -635,19 +1044,27 @@
       },
     };
 
+    ["pointerenter", "pointermove"].forEach((type) => trigger.addEventListener(type, onPointer));
+    trigger.addEventListener("pointerleave", onPointerGone);
+
     const cleanup = function () {
+      // Lets the trigger layer remove its own listeners.
+      emitter.emit("destroy", controller);
+      destroyed = true;
       if (hideTimer !== null) clearTimeout(hideTimer);
       if (frame !== null) cancelAnimationFrame(frame);
       stopListening();
-      unlinkAria();
+      forgetContent();
+      closeInGroup(settings.group, controller);
+      ["pointerenter", "pointermove"].forEach((type) =>
+        trigger.removeEventListener(type, onPointer)
+      );
+      trigger.removeEventListener("pointerleave", onPointerGone);
+      if (tip && tip.contains(document.activeElement)) returnFocus();
+      visible = false;
       emitter.clear();
       if (tip && tip.parentNode) tip.parentNode.removeChild(tip);
-      if (isPopover) {
-        trigger.removeAttribute("aria-expanded");
-        trigger.removeAttribute("aria-controls");
-      }
-      if (hadDescribedBy === null) trigger.removeAttribute("aria-describedby");
-      else trigger.setAttribute("aria-describedby", hadDescribedBy);
+      restoreAria();
       if (trigger.dataset.tooltipTitle != null) {
         trigger.setAttribute("title", trigger.dataset.tooltipTitle);
         delete trigger.dataset.tooltipTitle;
@@ -671,7 +1088,7 @@
   }
 
   /* ---------------------------------------------------------------- *
-   * triggers.js
+   * triggers
    * ---------------------------------------------------------------- */
 
   const triggerDefaults = {
@@ -685,9 +1102,9 @@
     interactiveDebounce: 90,
     /** Escape hides it. */
     closeOnEscape: true,
-    /** A click outside the trigger and tooltip hides it. Click triggers only. */
+    /** A press outside hides it: any press for click triggers, a tap for hover. */
     closeOnOutsideClick: true,
-    /** Hide when the page scrolls rather than following along. */
+    /** Hide when the page or a panel around the trigger scrolls. */
     hideOnScroll: false,
   };
 
@@ -703,20 +1120,31 @@
 
   /**
    * Wire the events that open and close a tooltip `controller`.
-   * Returns a cleanup, also registered so `destroy()` removes these listeners.
+   * Returns a cleanup; `controller.destroy()` runs it too.
    */
   function attachTriggers(controller, options = {}) {
     if (!controller) throw new TypeError("attachTriggers: controller is required");
-    const settings = { ...triggerDefaults, ...options };
+    // Kept on the controller, so setOptions() reaches these as well.
+    const settings = controller.settings;
+    Object.keys(triggerDefaults).forEach((key) => {
+      if (options[key] !== undefined) settings[key] = options[key];
+      else if (settings[key] === undefined) settings[key] = triggerDefaults[key];
+    });
+
     const trigger = controller.trigger;
-    const triggers = normaliseTriggers(settings.trigger);
-    const delay = normaliseDelay(settings.delay);
-    const listeners = [];
+    let listeners = [];
+    let tipListeners = [];
+    let boundTip = null;
 
     let showTimer = null;
     let hideTimer = null;
     let pointerInside = false;
     let pointerOnTip = false;
+    /** Was it showing when the current press began? Null when there is no press. */
+    let shownAtPress = null;
+    let pressType = null;
+
+    const delay = () => normaliseDelay(settings.delay);
 
     function on(target, type, handler, opts) {
       target.addEventListener(type, handler, opts);
@@ -736,7 +1164,8 @@
 
     function requestShow(ms) {
       clearTimers();
-      const wait = ms == null ? delay.show : ms;
+      // Moving along a toolbar: the user has already waited once.
+      const wait = groupIsWarm(settings.group) ? 0 : ms == null ? delay().show : ms;
       if (!wait) return void controller.show();
       showTimer = setTimeout(() => {
         showTimer = null;
@@ -746,7 +1175,7 @@
 
     function requestHide(ms) {
       clearTimers();
-      const wait = ms == null ? delay.hide : ms;
+      const wait = ms == null ? delay().hide : ms;
       if (!wait) return void controller.hide();
       hideTimer = setTimeout(() => {
         hideTimer = null;
@@ -757,114 +1186,180 @@
     /** Neither the trigger nor the tooltip is under the pointer any more. */
     function maybeHideAfterLeave() {
       if (!settings.interactive) return requestHide();
+      clearTimers();
       hideTimer = setTimeout(() => {
         hideTimer = null;
         if (!pointerInside && !pointerOnTip) controller.hide();
-      }, Math.max(delay.hide, settings.interactiveDebounce));
+      }, Math.max(delay().hide, settings.interactiveDebounce));
     }
 
-    if (triggers.indexOf("hover") !== -1) {
-      on(trigger, "pointerenter", (e) => {
-        // Touch fires pointerenter too, but a tap should not leave a tooltip
-        // stuck open with no way to dismiss it; the click handler covers touch.
-        if (e.pointerType === "touch") return;
-        pointerInside = true;
-        requestShow();
-      });
-      on(trigger, "pointerleave", (e) => {
-        if (e.pointerType === "touch") return;
-        pointerInside = false;
-        maybeHideAfterLeave();
-      });
-
-      // Tapping a hover-triggered tooltip should still reveal it.
-      on(trigger, "click", (e) => {
-        if (triggers.indexOf("click") !== -1) return; // the click handler owns it
-        if (e.pointerType === "mouse" || e.detail > 0) return;
-        controller.toggle();
-      });
+    function inTip(node) {
+      return !!node && !!controller.element && controller.element.contains(node);
     }
 
-    if (triggers.indexOf("focus") !== -1) {
-      on(trigger, "focus", () => requestShow(0));
-      on(trigger, "blur", () => requestHide(0));
+    /** A press focuses the trigger first, which may already have opened it. */
+    function toggleFromPress(e) {
+      clearTimers();
+      const shown = e.detail > 0 && shownAtPress !== null ? shownAtPress : controller.isVisible;
+      shownAtPress = null;
+      if (shown) controller.hide();
+      else controller.show();
     }
 
-    if (triggers.indexOf("click") !== -1) {
-      on(trigger, "click", (e) => {
-        e.preventDefault();
-        clearTimers();
-        controller.toggle();
+    function bind() {
+      const triggers = normaliseTriggers(settings.trigger);
+      const has = (name) => triggers.indexOf(name) !== -1;
+
+      on(trigger, "pointerdown", (e) => {
+        shownAtPress = controller.isVisible;
+        pressType = e.pointerType;
       });
+
+      if (has("hover")) {
+        on(trigger, "pointerenter", (e) => {
+          // Touch fires pointerenter too, but a tap should not leave a tooltip
+          // stuck open with no way to dismiss it; the click handler covers touch.
+          if (e.pointerType === "touch") return;
+          pointerInside = true;
+          requestShow();
+        });
+        on(trigger, "pointerleave", (e) => {
+          if (e.pointerType === "touch") return;
+          pointerInside = false;
+          maybeHideAfterLeave();
+        });
+      }
+
+      if (has("focus")) {
+        on(trigger, "focus", () => {
+          if (!controller.isRestoringFocus) requestShow(0);
+        });
+        on(trigger, "blur", (e) => {
+          // Moving into the tooltip, by keyboard or by pressing on it.
+          if (inTip(e.relatedTarget) || (settings.interactive && pointerOnTip)) return;
+          requestHide(0);
+        });
+      }
+
+      if (has("click")) {
+        on(trigger, "click", (e) => {
+          e.preventDefault();
+          toggleFromPress(e);
+        });
+      } else if (has("hover")) {
+        // Tapping a hover-triggered tooltip should still reveal it. A mouse click
+        // changes nothing: the pointer is already there.
+        on(trigger, "click", (e) => {
+          if (e.detail > 0 && pressType !== "touch") return;
+          toggleFromPress(e);
+        });
+      }
+
+      if (settings.closeOnEscape) {
+        on(document, "keydown", (e) => {
+          if (e.key !== "Escape" || !controller.isVisible) return;
+          e.stopPropagation();
+          controller.hide(true);
+          // Escape on an open popover should hand focus back to what opened it.
+          if (settings.role === "dialog" && !controller.isVisible) controller.returnFocus();
+        });
+      }
+
+      if (settings.closeOnOutsideClick && (has("click") || has("hover"))) {
+        on(
+          document,
+          "pointerdown",
+          (e) => {
+            if (!controller.isVisible) return;
+            // With a mouse, leaving the trigger already closes a hover tooltip.
+            if (!has("click") && e.pointerType !== "touch") return;
+            if (trigger.contains(e.target) || inTip(e.target)) return;
+            controller.hide();
+          },
+          true
+        );
+      }
+
+      if (settings.hideOnScroll) {
+        // Scroll events do not bubble, but they can be captured on the way down.
+        on(
+          window,
+          "scroll",
+          (e) => {
+            if (controller.isVisible && e.target.contains(trigger)) controller.hide(true);
+          },
+          { capture: true, passive: true }
+        );
+      }
+
+      if (controller.isVisible) bindTip();
     }
 
-    if (settings.interactive) {
-      // The tooltip element only exists while shown, so the listeners have to be
-      // attached each time rather than once up front.
-      const off = controller.on("show", () => {
-        const el = controller.element;
-        if (!el || el.dataset.tooltipHoverBound) return;
-        el.dataset.tooltipHoverBound = "1";
-        el.addEventListener("pointerenter", () => {
+    function unbind() {
+      listeners.forEach((off) => off());
+      listeners = [];
+      tipListeners.forEach((off) => off());
+      tipListeners = [];
+      boundTip = null;
+    }
+
+    // The tooltip element does not exist until first shown.
+    function bindTip() {
+      const el = controller.element;
+      if (!settings.interactive || !el || el === boundTip) return;
+      boundTip = el;
+      const onTip = (type, handler) => {
+        el.addEventListener(type, handler);
+        tipListeners.push(() => el.removeEventListener(type, handler));
+      };
+      const triggers = normaliseTriggers(settings.trigger);
+
+      if (triggers.indexOf("hover") !== -1) {
+        onTip("pointerenter", () => {
           pointerOnTip = true;
           clearTimers();
         });
-        el.addEventListener("pointerleave", () => {
+        onTip("pointerleave", () => {
           pointerOnTip = false;
           maybeHideAfterLeave();
         });
-      });
-      listeners.push(off);
+      }
+      if (triggers.indexOf("focus") !== -1) {
+        onTip("focusout", (e) => {
+          if (inTip(e.relatedTarget) || trigger.contains(e.relatedTarget)) return;
+          if (!pointerOnTip && !pointerInside) requestHide(0);
+        });
+      }
     }
 
-    if (settings.closeOnEscape) {
-      on(document, "keydown", (e) => {
-        if (e.key !== "Escape" || !controller.isVisible) return;
-        e.stopPropagation();
-        controller.hide(true);
-        // Escape on an open popover should hand focus back to what opened it.
-        if (controller.settings.role === "dialog") trigger.focus({ preventScroll: true });
-      });
-    }
+    bind();
 
-    if (settings.closeOnOutsideClick && triggers.indexOf("click") !== -1) {
-      on(
-        document,
-        "pointerdown",
-        (e) => {
-          if (!controller.isVisible) return;
-          if (trigger.contains(e.target)) return;
-          if (controller.element && controller.element.contains(e.target)) return;
-          controller.hide();
-        },
-        true
-      );
-    }
+    const offs = [
+      controller.on("show", bindTip),
+      controller.on("hide", () => {
+        pointerInside = false;
+        pointerOnTip = false;
+      }),
+      controller.on("options", (changes) => {
+        if (!Object.keys(triggerDefaults).some((key) => key in changes)) return;
+        if (showTimer !== null) clearTimers();
+        unbind();
+        bind();
+      }),
+      controller.on("destroy", () => cleanup()),
+    ];
 
-    if (settings.hideOnScroll) {
-      on(window, "scroll", () => controller.isVisible && controller.hide(true), {
-        passive: true,
-      });
-    }
-
-    const cleanup = function () {
+    function cleanup() {
       clearTimers();
-      listeners.forEach((off) => off());
-      listeners.length = 0;
-    };
-
-    // Losing the trigger entirely (a re-render) must not strand the tooltip.
-    const offHide = controller.on("hide", () => {
-      pointerInside = false;
-      pointerOnTip = false;
-    });
-    listeners.push(offHide);
+      unbind();
+      offs.forEach((off) => off());
+    }
 
     return cleanup;
   }
 
   /* ---------------------------------------------------------------- *
-   * autoinit.js
+   * autoinit
    * ---------------------------------------------------------------- */
 
   /** Elements carrying this attribute are picked up by autoInit(). */
@@ -956,71 +1451,270 @@
     return found.filter((el) => !hasTooltip(el));
   }
 
-  const defaults = Object.assign({}, tooltipDefaults, triggerDefaults);
+  /**
+   * Watch `scope` and report `[data-tooltip]` elements that come, go or change.
+   * One element with broken JSON must not stop the rest, so errors are logged.
+   */
+  function observeTargets(scope, { add, change, remove }) {
+    const attempt = (fn, node) => {
+      try {
+        fn(node);
+      } catch (e) {
+        console.error(e);
+      }
+    };
+    const each = (node, fn) => {
+      if (node.nodeType !== 1) return;
+      if (node.matches(AUTO_SELECTOR)) attempt(fn, node);
+      node.querySelectorAll(AUTO_SELECTOR).forEach((el) => attempt(fn, el));
+    };
 
-  function create(container, options) {
-    const opts = options || {};
-    const settings = Object.assign({}, defaults, opts);
+    const observer = new MutationObserver((records) => {
+      records.forEach((record) => {
+        if (record.type === "attributes") {
+          attempt(record.target.matches(AUTO_SELECTOR) ? change : remove, record.target);
+          return;
+        }
+        // An element that was only moved is connected again by now.
+        record.removedNodes.forEach((node) => {
+          if (!node.isConnected) each(node, remove);
+        });
+        record.addedNodes.forEach((node) => {
+          if (node.isConnected) each(node, add);
+        });
+      });
+    });
+    observer.observe(scope, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-tooltip"],
+    });
+    return () => observer.disconnect();
+  }
 
-    if (settings.role === "dialog") {
-      if (opts.interactive === undefined) settings.interactive = true;
-      if (opts.trigger === undefined) settings.trigger = ["click"];
-    }
+  /* ---------------------------------------------------------------- *
+   * index
+   * ---------------------------------------------------------------- */
 
-    const controller = createTooltip(container, settings);
-    const detach = attachTriggers(controller, settings);
-    const previousDestroy = controller.destroy;
-    controller.destroy = function () {
-      detach();
-      previousDestroy();
+  const defaults = { ...tooltipDefaults, ...triggerDefaults };
+
+  /**
+   * A popover is interactive by nature: it holds content people click. Returns
+   * the trigger options its role implies, minus any the caller chose.
+   */
+  function roleOptions(role, chosen) {
+    const implied =
+      role === "dialog"
+        ? { interactive: true, trigger: ["click"] }
+        : { interactive: defaults.interactive, trigger: defaults.trigger };
+    Object.keys(implied).forEach((key) => {
+      if (chosen[key] !== undefined) delete implied[key];
+    });
+    return implied;
+  }
+
+  /**
+   * Attach a tooltip to `trigger`, with its events wired.
+   * Any tooltip already on that element is torn down first.
+   */
+  function create(trigger, options = {}) {
+    const chosen = { ...options };
+    const settings = { ...defaults, ...options, ...roleOptions(options.role, options) };
+
+    const controller = createTooltip(trigger, settings);
+    attachTriggers(controller);
+
+    const setOptions = controller.setOptions;
+    controller.setOptions = function (next) {
+      const changes = { ...next };
+      Object.assign(chosen, changes);
+      // Switching role brings its usual triggers along.
+      return setOptions(
+        changes.role && changes.role !== controller.settings.role
+          ? { ...roleOptions(changes.role, chosen), ...changes }
+          : changes
+      );
     };
     return controller;
   }
 
-  function clear(container) {
-    const controller = getTooltip(container);
+  /** Tear the tooltip off `trigger`. */
+  function clear(trigger) {
+    const controller = getTooltip(trigger);
     if (controller) controller.destroy();
-    else clearTooltip(container);
+    else clearTooltip(trigger);
   }
 
-  function delegate(root, selector, options) {
+  /**
+   * One tooltip shared by every element matching `selector` under `root`,
+   * created on first use. For a page with hundreds of triggers this is far
+   * cheaper than an instance each, and it picks up elements added later.
+   */
+  function delegate(root, selector, options = {}) {
     const scope = root || document;
     const made = new Set();
 
-    function ensure(el) {
-      if (made.has(el) || getTooltip(el)) return getTooltip(el);
-      const controller = create(el, Object.assign({}, options, readTooltipOptions(el)));
-      made.add(el);
-      return controller;
-    }
-
-    function onEnter(e) {
+    // Runs in the capture phase, before the event reaches the element itself, so
+    // the instance made here receives this same event and applies its own
+    // triggers and delays to it.
+    function onFirstUse(e) {
       const el = e.target.closest ? e.target.closest(selector) : null;
-      if (!el || !scope.contains(el)) return;
-      const controller = ensure(el);
-      // The delegated event fired before the instance existed, so the first
-      // hover or focus has to be replayed by hand.
-      if (controller && !controller.isVisible) controller.show();
+      if (!el || !scope.contains(el) || made.has(el) || getTooltip(el)) return;
+      create(el, { ...options, ...readTooltipOptions(el) });
+      made.add(el);
     }
 
-    scope.addEventListener("pointerenter", onEnter, true);
-    scope.addEventListener("focusin", onEnter, true);
+    const events = ["pointerenter", "pointerdown", "focus", "click"];
+    events.forEach((type) => scope.addEventListener(type, onFirstUse, true));
 
-    return function destroyDelegation() {
-      scope.removeEventListener("pointerenter", onEnter, true);
-      scope.removeEventListener("focusin", onEnter, true);
-      made.forEach(function (el) {
-        clear(el);
-      });
+    return function destroy() {
+      events.forEach((type) => scope.removeEventListener(type, onFirstUse, true));
+      made.forEach((el) => clear(el));
       made.clear();
     };
   }
 
-  function autoInit(root) {
-    return autoTargets(root, getTooltip).map(function (el) {
-      return create(el, readTooltipOptions(el));
+  /** Elements set up from their attributes, as opposed to by a create() call. */
+  const declared = new WeakSet();
+
+  /**
+   * Attach a tooltip to every `[data-tooltip]` element under `root`, reading its
+   * options from data attributes. Already-initialised elements are skipped.
+   * With `observe`, elements added later are picked up as well.
+   */
+  function autoInit(root, { observe: watch = false } = {}) {
+    const made = autoTargets(root, getTooltip).map((el) => {
+      const controller = create(el, readTooltipOptions(el));
+      declared.add(el);
+      return controller;
     });
+    if (watch) observe(root);
+    return made;
   }
+
+  /** root -> stop, so that observing twice does not do everything twice. */
+  const observers = new WeakMap();
+
+  /**
+   * Keep `[data-tooltip]` elements under `root` in step with the DOM: set up new
+   * ones, follow changes to the attribute, tear down removed ones. Returns a
+   * function that stops watching and leaves existing tooltips in place.
+   */
+  function observe(root) {
+    const scope = root || document;
+    if (observers.has(scope)) return observers.get(scope);
+
+    const disconnect = observeTargets(scope, {
+      add: (node) => autoInit(node),
+      change: (el) => {
+        const controller = getTooltip(el);
+        if (!controller) autoInit(el);
+        else if (declared.has(el)) controller.setOptions(readTooltipOptions(el));
+      },
+      remove: (el) => {
+        if (declared.has(el)) clear(el);
+      },
+    });
+    const stop = function () {
+      disconnect();
+      observers.delete(scope);
+    };
+    observers.set(scope, stop);
+    autoInit(scope);
+    return stop;
+  }
+
+  const Tooltip = {
+    create,
+    clear,
+    get: getTooltip,
+    autoInit,
+    observe,
+    delegate,
+    defaults,
+    // granular control
+    createTooltip,
+    clearTooltip,
+    attachTriggers,
+    computePosition,
+    // helpers
+    prefersReducedMotion,
+    readTooltipOptions,
+  };
+
+  /* ---------------------------------------------------------------- *
+   * jquery
+   * ---------------------------------------------------------------- */
+
+  /** Methods that read from the first element instead of iterating the set. */
+  const READERS = {
+    get: (el) => getTooltip(el),
+    isVisible: (el) => {
+      const c = getTooltip(el);
+      return c ? c.isVisible : false;
+    },
+  };
+
+  /** Methods forwarded to the controller on every matched element. */
+  const ACTIONS = {
+    show: (c) => c.show(),
+    hide: (c) => c.hide(),
+    toggle: (c) => c.toggle(),
+    update: (c) => c.update(),
+    setContent: (c, a) => c.setContent(a),
+    setPlacement: (c, a) => c.setPlacement(a),
+    setOptions: (c, a) => c.setOptions(a),
+  };
+
+  /**
+   * Register `$.fn.Tooltip` on a jQuery instance.
+   * Call this yourself when jQuery is loaded from a CDN as a global instead of
+   * being installed as a dependency.
+   */
+  function registerTooltipPlugin($) {
+    if (!$ || !$.fn) {
+      throw new TypeError("tooltip-js/jquery: a jQuery instance is required");
+    }
+
+    $.fn.Tooltip = function (method, a) {
+      if (READERS[method]) {
+        return this.length ? READERS[method](this[0]) : null;
+      }
+
+      return this.each(function () {
+        if (method === "create" || method === undefined) {
+          create(this, a);
+          return;
+        }
+        if (method === "clear" || method === "destroy") {
+          clear(this);
+          return;
+        }
+        if (ACTIONS[method]) {
+          const controller = getTooltip(this);
+          if (!controller) {
+            throw new Error(
+              'tooltip-js: no tooltip on this element — call .Tooltip("create") first'
+            );
+          }
+          ACTIONS[method](controller, a);
+          return;
+        }
+        throw new Error(
+          `tooltip-js: unknown method "${method}" — expected one of "create", ` +
+            `"clear", ${Object.keys(ACTIONS).concat(Object.keys(READERS)).map((k) => `"${k}"`).join(", ")}`
+        );
+      });
+    };
+
+    // Also exposed as a plain object for callers that skip the plugin wrapper.
+    $.Tooltip = Tooltip;
+
+    return $;
+  }
+
+  registerTooltipPlugin($);
 
   // Declarative setup: anything with [data-tooltip] starts on its own.
   if (document.readyState === "loading") {
@@ -1030,89 +1724,4 @@
   } else {
     autoInit(document);
   }
-
-  const READERS = {
-    get: function (el) {
-      return getTooltip(el);
-    },
-    isVisible: function (el) {
-      const c = getTooltip(el);
-      return c ? c.isVisible : false;
-    },
-  };
-
-  const ACTIONS = {
-    show: function (c) {
-      c.show();
-    },
-    hide: function (c) {
-      c.hide();
-    },
-    toggle: function (c) {
-      c.toggle();
-    },
-    update: function (c) {
-      c.update();
-    },
-    setContent: function (c, a) {
-      c.setContent(a);
-    },
-    setPlacement: function (c, a) {
-      c.setPlacement(a);
-    },
-  };
-
-  $.fn.Tooltip = function (method, a) {
-    if (READERS[method]) {
-      return this.length ? READERS[method](this[0]) : null;
-    }
-
-    return this.each(function () {
-      if (method === "create" || method === undefined) {
-        create(this, a);
-        return;
-      }
-      if (method === "clear" || method === "destroy") {
-        clear(this);
-        return;
-      }
-      if (ACTIONS[method]) {
-        const controller = getTooltip(this);
-        if (!controller) {
-          throw new Error(
-            'tooltip-js: no tooltip on this element — call .Tooltip("create") first'
-          );
-        }
-        ACTIONS[method](controller, a);
-        return;
-      }
-      throw new Error(
-        'tooltip-js: unknown method "' + method + '" — expected one of "create", ' +
-          '"clear", ' +
-          Object.keys(ACTIONS)
-            .concat(Object.keys(READERS))
-            .map(function (k) {
-              return '"' + k + '"';
-            })
-            .join(", ")
-      );
-    });
-  };
-
-  // Also exposed as a plain object for callers that skip the plugin wrapper.
-  $.Tooltip = {
-    create: create,
-    clear: clear,
-    get: getTooltip,
-    autoInit: autoInit,
-    delegate: delegate,
-    defaults: defaults,
-    createTooltip: createTooltip,
-    clearTooltip: clearTooltip,
-    createTooltip: createTooltip,
-    attachTriggers: attachTriggers,
-    computePosition: computePosition,
-    prefersReducedMotion: prefersReducedMotion,
-    readTooltipOptions: readTooltipOptions,
-  };
 })(jQuery);

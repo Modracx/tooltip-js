@@ -6,22 +6,29 @@
 
 export type Side = "top" | "bottom" | "left" | "right";
 export type Alignment = "start" | "center" | "end";
-export type Placement = Side | `${Side}-${Alignment}`;
+export type Placement = Side | "auto" | `${Side | "auto"}-${Alignment}`;
+export type Theme = "dark" | "light" | "auto";
 export type TriggerName = "hover" | "focus" | "click" | "manual";
 
+export type ContentValue = string | Element | null;
 export type Content =
-  | string
-  | Element
-  | ((trigger: HTMLElement) => string | Element | null)
-  | null;
+  | ContentValue
+  | Promise<ContentValue>
+  | ((trigger: HTMLElement) => ContentValue | Promise<ContentValue>);
 
 export interface TooltipOptions {
-  /** Text, HTML, an Element, or a function given the trigger. Falls back to
-   *  the trigger's `title` attribute. */
+  /** Text, HTML, an Element, a promise of one, or a function given the
+   *  trigger. Falls back to the trigger's `title` attribute. */
   content?: Content;
+  /** Shown while promised content is on its way. Default "Loading…". */
+  loading?: string | Element;
+  /** Shown when promised content is rejected. `null` closes the tooltip. */
+  loadError?: string | Element | null;
+  /** Keep resolved content instead of asking on every show. Default true. */
+  cacheContent?: boolean;
   /** Treat string content as HTML rather than text. Default false. */
   html?: boolean;
-  /** Default "top". */
+  /** Default "top". "auto" picks the side with the most room. */
   placement?: Placement;
   /** Px between trigger and tooltip, arrow included. Default 8. */
   offset?: number;
@@ -29,6 +36,8 @@ export interface TooltipOptions {
   padding?: number;
   /** Flip to the opposite side when there is no room. Default true. */
   flip?: boolean;
+  /** Placements to try, in order, instead of only the opposite side. */
+  fallbackPlacements?: Placement[] | string | null;
   /** Slide along the cross axis to stay on screen. Default true. */
   shift?: boolean;
   /** Arrow size in px. `0` removes it. Default 8. */
@@ -37,6 +46,8 @@ export interface TooltipOptions {
   animation?: number;
   /** Extra class on the tooltip element. */
   className?: string | null;
+  /** Default "dark". "auto" follows the system setting. */
+  theme?: Theme;
   /** Skip the built-in look entirely. Default false. */
   unstyled?: boolean;
   /** Max width in px. Default 260. */
@@ -47,6 +58,18 @@ export interface TooltipOptions {
   role?: "tooltip" | "dialog";
   /** Constrain to this element's box instead of the viewport. */
   boundary?: HTMLElement | null;
+  /** Follow the pointer: true, or "x" / "y" for one axis. Default false. */
+  followCursor?: boolean | "x" | "y";
+  /** Tooltips sharing a name: one open at a time, no delay between them. */
+  group?: string | null;
+  /** Popovers: accessible name. Defaults to the trigger's own label. */
+  label?: string | null;
+  /** Popovers: add a close button. Default false. */
+  closeButton?: boolean;
+  /** Accessible name of the close button. Default "Close". */
+  closeLabel?: string;
+  /** Move focus inside on open. Default: popovers opened by click. */
+  autoFocus?: boolean | null;
   /** Default 2147482000. */
   zIndex?: number;
 }
@@ -62,9 +85,10 @@ export interface TriggerOptions {
   interactiveDebounce?: number;
   /** Escape hides it. Default true. */
   closeOnEscape?: boolean;
-  /** Outside click hides it. Click triggers only. Default true. */
+  /** A press outside hides it: any press for click triggers, a tap for hover.
+   *  Default true. */
   closeOnOutsideClick?: boolean;
-  /** Hide on scroll instead of following. Default false. */
+  /** Hide when the page or a panel around the trigger scrolls. Default false. */
   hideOnScroll?: boolean;
 }
 
@@ -80,7 +104,20 @@ export interface PositionResult {
   arrow: { axis: "x" | "y"; offset: number } | null;
 }
 
-export type TooltipEvent = "show" | "hide" | "position";
+export interface TooltipEvents {
+  /** Return false to keep it closed. */
+  beforeShow: TooltipController;
+  show: TooltipController;
+  /** Return false to keep it open. */
+  beforeHide: TooltipController;
+  hide: TooltipController;
+  position: PositionResult;
+  /** Promised content arrived. */
+  load: ContentValue;
+  /** Promised content was rejected. */
+  error: unknown;
+}
+export type TooltipEvent = keyof TooltipEvents;
 
 export interface TooltipController {
   readonly trigger: HTMLElement;
@@ -90,15 +127,24 @@ export interface TooltipController {
   /** The tooltip element, or null before it has ever been shown. */
   readonly element: HTMLElement | null;
   readonly isVisible: boolean;
+  /** True while focus is being handed back to the trigger. */
+  readonly isRestoringFocus: boolean;
 
   show(): TooltipController;
   hide(immediate?: boolean): TooltipController;
   toggle(): TooltipController;
   setContent(content: Content): TooltipController;
   setPlacement(placement: Placement): TooltipController;
+  /** Change any options in place, whether showing or not. */
+  setOptions(options: Options): TooltipController;
   /** Re-measure and re-place. */
   update(): TooltipController;
-  on(event: TooltipEvent, fn: (payload: any) => void): () => void;
+  /** Focus the trigger without its focus reopening anything. */
+  returnFocus(): TooltipController;
+  on<E extends TooltipEvent>(
+    event: E,
+    fn: (payload: TooltipEvents[E]) => unknown
+  ): () => void;
   destroy(): void;
 }
 
@@ -141,6 +187,7 @@ export declare function computePosition(
     offset?: number;
     padding?: number;
     flip?: boolean;
+    fallbackPlacements?: Placement[] | string | null;
     shift?: boolean;
     arrowSize?: number;
     boundary?: { top: number; left: number; right: number; bottom: number } | null;
@@ -148,20 +195,26 @@ export declare function computePosition(
 ): PositionResult;
 
 export declare function parsePlacement(placement: Placement): {
-  side: Side;
+  side: Side | "auto";
   align: Alignment;
 };
 
 export declare function prefersReducedMotion(): boolean;
 export declare const AUTO_SELECTOR: string;
 export declare function readTooltipOptions(el: Element): Options;
-export declare function autoInit(root?: ParentNode): TooltipController[];
+export declare function autoInit(
+  root?: ParentNode,
+  options?: { observe?: boolean }
+): TooltipController[];
+/** Keep `[data-tooltip]` elements in step with the DOM. Returns a stop function. */
+export declare function observe(root?: ParentNode): () => void;
 
 declare const Tooltip: {
   create: typeof create;
   clear: typeof clear;
   get: typeof getTooltip;
   autoInit: typeof autoInit;
+  observe: typeof observe;
   delegate: typeof delegate;
   defaults: Required<Options>;
   createTooltip: typeof createTooltip;

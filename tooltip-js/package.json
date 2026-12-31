@@ -1,6 +1,6 @@
 {
   "name": "@modracx/tooltip-js",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Lightweight tooltips and popovers for web pages \u2014 12 placements with flip and shift collision handling, hover/focus/click/manual triggers, interactive popovers, delegation and full ARIA wiring. Zero dependencies.",
   "type": "module",
   "sideEffects": [
